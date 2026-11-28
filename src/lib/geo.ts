@@ -90,7 +90,13 @@ export async function autocomplete(q: string, near: LatLng | undefined, signal?:
   const res = await fetch(`https://photon.komoot.io/api/?${params}`, { signal })
   if (!res.ok) throw new Error('Pencarian gagal')
   const data = (await res.json()) as { features: PhotonFeature[] }
-  return data.features.map(({ geometry, properties: p }) => {
+  const seen = new Set<string>()
+  return data.features.filter((f) => {
+    const id = `${f.properties.osm_type}${f.properties.osm_id}`
+    if (seen.has(id)) return false
+    seen.add(id)
+    return true
+  }).map(({ geometry, properties: p }) => {
     const street = [p.street, p.housenumber].filter(Boolean).join(' ')
     const name = p.name || street || p.city || 'Tanpa nama'
     return {

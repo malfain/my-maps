@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DirectionsPanel } from './components/DirectionsPanel'
 import { CATEGORIES, ExplorePanel } from './components/ExplorePanel'
 import { Header } from './components/Header'
 import { ListPanel } from './components/ListPanel'
+import { MapErrorBoundary } from './components/MapErrorBoundary'
 import { MapView, type BaseLayer, type MapHandle } from './components/MapView'
 import { PlaceCard } from './components/PlaceCard'
 import { LAYERS, MobileNav, Sidebar, type NavKey } from './components/Sidebar'
@@ -33,6 +34,7 @@ export default function App() {
   const [routes, setRoutes] = useState<Route[]>([])
   const [routeIndex, setRouteIndex] = useState(0)
   const route: Route | null = routes[routeIndex] ?? null
+  const alternatives = useMemo(() => routes.filter((_, i) => i !== routeIndex), [routes, routeIndex])
   const [routeLoading, setRouteLoading] = useState(false)
   const [routeError, setRouteError] = useState<string | null>(null)
 
@@ -302,26 +304,28 @@ export default function App() {
               )}
             </div>
             <div className="order-2 h-[58vh] min-h-[360px] lg:order-none lg:h-auto">
-              <MapView
-                ref={mapRef}
-                baseLayer={baseLayer}
-                onCycleLayer={cycleLayer}
-                results={results}
-                selected={selected}
-                route={route}
-                alternatives={routes.filter((_, i) => i !== routeIndex)}
-                onPickAlternative={(r) => setRouteIndex(routes.indexOf(r))}
-                origin={origin}
-                destination={destination}
-                userLoc={userLoc}
-                onMapClick={pinAt}
-                onPick={(p) => select(p, false)}
-                onLocate={() => locate()}
-                toast={toast}
-                showAreaSearch={!!category && areaDirty && !catLoading}
-                onUserMove={() => category && setAreaDirty(true)}
-                onAreaSearch={() => setAreaNonce((n) => n + 1)}
-              />
+              <MapErrorBoundary>
+                <MapView
+                  ref={mapRef}
+                  baseLayer={baseLayer}
+                  onCycleLayer={cycleLayer}
+                  results={results}
+                  selected={selected}
+                  route={route}
+                  alternatives={alternatives}
+                  onPickAlternative={(r) => setRouteIndex(routes.indexOf(r))}
+                  origin={origin}
+                  destination={destination}
+                  userLoc={userLoc}
+                  onMapClick={pinAt}
+                  onPick={(p) => select(p, false)}
+                  onLocate={() => locate()}
+                  toast={toast}
+                  showAreaSearch={!!category && areaDirty && !catLoading}
+                  onUserMove={() => category && setAreaDirty(true)}
+                  onAreaSearch={() => setAreaNonce((n) => n + 1)}
+                />
+              </MapErrorBoundary>
             </div>
           </div>
         </main>

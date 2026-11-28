@@ -1,9 +1,17 @@
-import L from 'leaflet'
 import { Compass, Layers, LocateFixed, Minus, Plus, Search } from 'lucide-react'
+import * as maplibregl from 'maplibre-gl'
+import type { Feature, FeatureCollection } from 'geojson'
+import type { GeoJSONSource, LngLatLike, StyleSpecification } from 'maplibre-gl'
+import 'maplibre-gl/dist/maplibre-gl.css'
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import { formatDistance, formatDuration, type LatLng, type Place, type Route } from '../lib/geo'
+import { DEM_SOURCE, loadNavyStyle, rasterStyle } from '../lib/mapStyle'
 import { StepIcon } from './StepIcon'
 import { IconButton, cx } from './ui'
+
+// MapLibre resolves its worker next to its own module file, which bundlers don't emit; point it explicitly
+maplibregl.setWorkerUrl(workerUrl)
 
 export type BaseLayer = 'default' | 'satellite' | 'terrain'
 
@@ -17,31 +25,63 @@ export const DEFAULT_CENTER: LatLng = { lat: -6.1754, lng: 106.8272 }
 const DEFAULT_ZOOM = 13
 
 const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services'
-const BASES: Record<BaseLayer, Array<{ url: string; opts: L.TileLayerOptions }>> = {
-  // Raster fallback for "default" if the vector basemap can't load
-  default: [
-    { url: `${ESRI}/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, opts: { maxZoom: 16, attribution: 'Tiles &copy; Esri' } },
-    { url: `${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, opts: { maxZoom: 16 } },
-  ],
-  satellite: [
-    { url: `${ESRI}/World_Imagery/MapServer/tile/{z}/{y}/{x}`, opts: { maxZoom: 19, attribution: 'Imagery &copy; Esri' } },
-    { url: `${ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, opts: { maxZoom: 19 } },
-  ],
-  terrain: [
+const RASTER: Record<Exclude<BaseLayer, 'default'> | 'fallback', StyleSpecification> = {
+  satellite: rasterStyle([
+    { tiles: [`${ESRI}/World_Imagery/MapServer/tile/{z}/{y}/{x}`], maxzoom: 19, attribution: 'Imagery &copy; Esri' },
+    { tiles: [`${ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`], maxzoom: 19 },
+  ]),
+  terrain: rasterStyle([
     {
-      url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
-      opts: { maxZoom: 17, subdomains: 'abc', attribution: '&copy; OpenStreetMap, SRTM | &copy; OpenTopoMap' },
+      tiles: ['a', 'b', 'c'].map((s) => `https://${s}.tile.opentopomap.org/{z}/{x}/{y}.png`),
+      maxzoom: 17,
+      attribution: '&copy; OpenStreetMap, SRTM | &copy; OpenTopoMap',
     },
-  ],
+  ]),
+  // Used for "default" if the vector basemap can't load
+  fallback: rasterStyle([
+    { tiles: [`${ESRI}/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`], maxzoom: 16, attribution: 'Tiles &copy; Esri' },
+    { tiles: [`${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`], maxzoom: 16 },
+  ]),
 }
 const MAX_ZOOM: Record<BaseLayer, number> = { default: 20, satellite: 19, terrain: 17 }
+const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
+const FIT_PADDING = { top: 60, left: 60, right: 70, bottom: 130 }
 
 const pinSvg = (fill: string, size: number) =>
   `<svg class="poi-pin" width="${size}" height="${Math.round(size * 1.28)}" viewBox="0 0 14 18"><path d="M7 0C3.1 0 0 3 0 6.8 0 11.6 7 18 7 18s7-6.4 7-11.2C14 3 10.9 0 7 0z" fill="${fill}"/><circle cx="7" cy="6.8" r="2.6" fill="#0f1a2b"/></svg>`
-const resultIcon = L.divIcon({ className: '', iconSize: [16, 20], iconAnchor: [8, 20], html: pinSvg('#3d8bff', 16) })
-const selectedIcon = L.divIcon({ className: '', iconSize: [30, 38], iconAnchor: [15, 38], html: `<div class="pin-selected">${pinSvg('#ffffff', 30)}</div>` })
-const dot = (cls: string, size: number) =>
-  L.divIcon({ className: '', iconSize: [size, size], iconAnchor: [size / 2, size / 2], html: `<div class="${cls}"></div>` })
+
+function htmlMarker(html: string, at: LatLng, anchor: 'bottom' | 'center', onClick?: () => void) {
+  const el = document.createElement('div')
+  el.innerHTML = html
+  if (onClick) {
+    el.style.cursor = 'pointer'
+    el.addEventListener('click', onClick)
+  }
+  return new maplibregl.Marker({ element: el, anchor }).setLngLat([at.lng, at.lat])
+}
+
+function circlePolygon(c: LatLng, radius: number, steps = 48): Feature {
+  const coords: Array<[number, number]> = []
+  const dLat = radius / 111320
+  const dLng = radius / (111320 * Math.cos((c.lat * Math.PI) / 180))
+  for (let i = 0; i <= steps; i++) {
+    const a = (i / steps) * Math.PI * 2
+    coords.push([c.lng + dLng * Math.cos(a), c.lat + dLat * Math.sin(a)])
+  }
+  return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [coords] } }
+}
+
+const line = (r: Route, props: Record<string, unknown> = {}): Feature => ({
+  type: 'Feature',
+  properties: props,
+  geometry: { type: 'LineString', coordinates: r.coords.map(([lat, lng]) => [lng, lat]) },
+})
+
+function boundsOf(points: Array<[number, number]>) {
+  const b = new maplibregl.LngLatBounds()
+  points.forEach(([lat, lng]) => b.extend([lng, lat]))
+  return b
+}
 
 type Props = {
   ref?: Ref<MapHandle>
@@ -66,21 +106,28 @@ type Props = {
 }
 
 export function MapView(props: Props) {
-  const { ref, baseLayer, onCycleLayer, results, selected, route, alternatives, origin, destination, userLoc, onLocate, toast, showAreaSearch, onAreaSearch } = props
+  const { ref, baseLayer, onCycleLayer, results, selected, route, alternatives, origin, destination, userLoc, onLocate, toast, showAreaSearch, onAreaSearch } =
+    props
   const el = useRef<HTMLDivElement>(null)
-  const map = useRef<L.Map | null>(null)
-  const layers = useRef<Record<'base' | 'results' | 'selected' | 'route' | 'user', L.LayerGroup> | null>(null)
+  const map = useRef<maplibregl.Map | null>(null)
+  const [styleReady, setStyleReady] = useState(0) // bumps on every (re)loaded style
+  // False between setStyle() and 'style.load': touching sources/layers then throws "Style is not done loading"
+  const styleOk = useRef(false)
   const [vectorFailed, setVectorFailed] = useState(false)
+  const [is3D, setIs3D] = useState(false)
+  const [bearing, setBearing] = useState(0)
   const handlers = useRef({ onMapClick: props.onMapClick, onPick: props.onPick, onUserMove: props.onUserMove, onPickAlternative: props.onPickAlternative })
+  const altsRef = useRef<Route[]>([])
   useEffect(() => {
     handlers.current = { onMapClick: props.onMapClick, onPick: props.onPick, onUserMove: props.onUserMove, onPickAlternative: props.onPickAlternative }
+    altsRef.current = alternatives
   })
-  const fittedFor = useRef<Route[] | null>(null)
+  const fittedFor = useRef<string | null>(null)
 
   useImperativeHandle(ref, () => ({
     flyTo: (p, zoom) => {
       const m = map.current
-      if (m) m.flyTo([p.lat, p.lng], zoom ?? Math.max(m.getZoom(), 15), { duration: 0.8 })
+      if (m) m.flyTo({ center: [p.lng, p.lat], zoom: zoom ?? Math.max(m.getZoom(), 15), duration: 800 })
     },
     center: () => {
       const c = map.current?.getCenter()
@@ -92,130 +139,206 @@ export function MapView(props: Props) {
     },
   }))
 
+  // --- Map lifecycle -------------------------------------------------------
   useEffect(() => {
     if (!el.current) return
-    const m = L.map(el.current, { center: [DEFAULT_CENTER.lat, DEFAULT_CENTER.lng], zoom: DEFAULT_ZOOM, zoomControl: false })
-    m.attributionControl.setPrefix(false)
-    layers.current = {
-      base: L.layerGroup().addTo(m),
-      route: L.layerGroup().addTo(m),
-      results: L.layerGroup().addTo(m),
-      user: L.layerGroup().addTo(m),
-      selected: L.layerGroup().addTo(m),
-    }
+    const m = new maplibregl.Map({
+      container: el.current,
+      style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#121b2b' } }] },
+      center: [DEFAULT_CENTER.lng, DEFAULT_CENTER.lat],
+      zoom: DEFAULT_ZOOM,
+      maxPitch: 75,
+      attributionControl: false,
+    })
+    m.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left')
+    m.on('style.load', () => {
+      styleOk.current = true
+      setStyleReady((n) => n + 1)
+    })
+    // Start with the credits collapsed to the (i) button so they don't cover the map
+    m.once('load', () => {
+      const attrib = el.current?.querySelector('.maplibregl-ctrl-attrib')
+      attrib?.classList.remove('maplibregl-compact-show')
+      attrib?.removeAttribute('open')
+    })
+    m.on('rotate', () => setBearing(m.getBearing()))
+    m.on('pitchend', () => setIs3D(m.getPitch() > 10))
+
     // Delay single clicks so a double-click/double-tap zoom doesn't also drop pins
     let clickTimer: ReturnType<typeof setTimeout> | undefined
-    m.on('click', (e: L.LeafletMouseEvent) => {
+    m.on('click', (e) => {
+      const target = e.originalEvent?.target as HTMLElement | null
+      if (target?.closest?.('.maplibregl-marker')) return
+      if (m.getLayer('alt-line') && m.queryRenderedFeatures(e.point, { layers: ['alt-line'] }).length) return
       clearTimeout(clickTimer)
-      clickTimer = setTimeout(() => handlers.current.onMapClick({ lat: e.latlng.lat, lng: e.latlng.lng }), 260)
+      clickTimer = setTimeout(() => handlers.current.onMapClick({ lat: e.lngLat.lat, lng: e.lngLat.lng }), 260)
     })
     m.on('dblclick', () => clearTimeout(clickTimer))
     // Only user gestures (drag / wheel / pinch) count as "moved the map"
     m.on('dragend', () => handlers.current.onUserMove())
     el.current.addEventListener('wheel', () => handlers.current.onUserMove(), { passive: true })
 
-    const ro = new ResizeObserver(() => m.invalidateSize())
-    ro.observe(el.current)
     map.current = m
+    if (import.meta.env.DEV) (window as unknown as { __map: unknown }).__map = m // handy for debugging in the console
     return () => {
       clearTimeout(clickTimer)
-      ro.disconnect()
       m.remove()
       map.current = null
-      layers.current = null
     }
   }, [])
 
-  // Base map type
+  // --- Base map type -------------------------------------------------------
   useEffect(() => {
     const m = map.current
-    const g = layers.current?.base
-    if (!m || !g) return
-    g.clearLayers()
-    m.setMaxZoom(MAX_ZOOM[baseLayer])
-    const raster = (b: BaseLayer) => BASES[b].forEach((t) => L.tileLayer(t.url, t.opts).addTo(g))
-    if (baseLayer !== 'default') {
-      raster(baseLayer)
-      return
-    }
-    // Detailed vector map (every OSM road, POI icons); loaded lazily to keep first paint light
+    if (!m) return
     let cancelled = false
-    Promise.all([import('./vectorBase'), import('../lib/mapStyle').then((s) => s.loadNavyStyle())])
-      .then(([{ createVectorLayer }, style]) => {
-        if (!cancelled) createVectorLayer(style).addTo(g)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setVectorFailed(true)
-        m.setMaxZoom(16)
-        raster('default')
-      })
+    const apply = (style: StyleSpecification) => {
+      styleOk.current = false
+      m.setStyle(style, { diff: false })
+    }
+    m.setMaxZoom(MAX_ZOOM[baseLayer])
+    if (baseLayer !== 'default') {
+      apply(RASTER[baseLayer])
+    } else {
+      loadNavyStyle()
+        .then((style) => !cancelled && apply(style))
+        .catch(() => {
+          if (cancelled) return
+          setVectorFailed(true)
+          m.setMaxZoom(16)
+          apply(RASTER.fallback)
+        })
+    }
     return () => {
       cancelled = true
     }
   }, [baseLayer])
 
-  // Search / category results
+  // --- Overlay layers (re-created after every style switch) ---------------
   useEffect(() => {
-    const g = layers.current?.results
     const m = map.current
-    if (!g || !m) return
-    g.clearLayers()
-    results.forEach((p) =>
-      L.marker([p.lat, p.lng], { icon: resultIcon, title: p.name })
-        .on('click', () => handlers.current.onPick(p))
-        .addTo(g),
+    if (!m || !styleReady || !styleOk.current) return
+    if (!m.getSource('acc')) {
+      m.addSource('acc', { type: 'geojson', data: EMPTY })
+      m.addLayer({ id: 'acc-fill', type: 'fill', source: 'acc', paint: { 'fill-color': '#3d8bff', 'fill-opacity': 0.12 } })
+      m.addLayer({ id: 'acc-line', type: 'line', source: 'acc', paint: { 'line-color': '#3d8bff', 'line-opacity': 0.4, 'line-width': 1 } })
+      m.addSource('alts', { type: 'geojson', data: EMPTY })
+      m.addLayer({
+        id: 'alt-line',
+        type: 'line',
+        source: 'alts',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#7d8ba3', 'line-opacity': 0.6, 'line-width': 5 },
+      })
+      m.addSource('route', { type: 'geojson', data: EMPTY })
+      m.addLayer({
+        id: 'route-glow',
+        type: 'line',
+        source: 'route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#4c98ff', 'line-opacity': 0.2, 'line-width': 12, 'line-blur': 2 },
+      })
+      m.addLayer({
+        id: 'route-line',
+        type: 'line',
+        source: 'route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#5aa2ff', 'line-width': 4.5 },
+      })
+    }
+    ;(m.getSource('route') as GeoJSONSource).setData(route ? line(route) : EMPTY)
+    ;(m.getSource('alts') as GeoJSONSource).setData(
+      route ? { type: 'FeatureCollection', features: alternatives.map((a, i) => line(a, { i })) } : EMPTY,
     )
-    if (results.length > 1)
-      m.flyToBounds(L.latLngBounds(results.map((p) => [p.lat, p.lng])), { padding: [60, 60], duration: 0.8, maxZoom: 16 })
+    ;(m.getSource('acc') as GeoJSONSource).setData(userLoc ? { type: 'FeatureCollection', features: [circlePolygon(userLoc, userLoc.accuracy)] } : EMPTY)
+  }, [styleReady, route, alternatives, userLoc])
+
+  // Tap an alternative to switch to it (like Google Maps). Layer listeners survive style switches.
+  useEffect(() => {
+    const m = map.current
+    if (!m) return
+    const onAlt = (e: maplibregl.MapLayerMouseEvent) => {
+      const i = e.features?.[0]?.properties?.i
+      const alt = typeof i === 'number' ? altsRef.current[i] : undefined
+      if (alt) handlers.current.onPickAlternative(alt)
+    }
+    const enter = () => (m.getCanvas().style.cursor = 'pointer')
+    const leave = () => (m.getCanvas().style.cursor = '')
+    m.on('click', 'alt-line', onAlt)
+    m.on('mouseenter', 'alt-line', enter)
+    m.on('mouseleave', 'alt-line', leave)
+    return () => {
+      m.off('click', 'alt-line', onAlt)
+      m.off('mouseenter', 'alt-line', enter)
+      m.off('mouseleave', 'alt-line', leave)
+    }
+  }, [])
+
+  // Fit once per new route set, not when merely switching between alternatives
+  useEffect(() => {
+    const m = map.current
+    if (!m || !route) return
+    const all = [route, ...alternatives]
+    const key = all
+      .map((r) => r.distance)
+      .sort()
+      .join()
+    if (fittedFor.current === key) return
+    fittedFor.current = key
+    m.fitBounds(boundsOf(all.flatMap((r) => r.coords)), { padding: FIT_PADDING, duration: 900, maxZoom: 17 })
+  }, [route, alternatives])
+
+  // --- 3D: tilt, extruded buildings, terrain -------------------------------
+  useEffect(() => {
+    const m = map.current
+    if (!m || !styleReady || !styleOk.current) return
+    if (m.getLayer('building-3d')) m.setLayoutProperty('building-3d', 'visibility', is3D ? 'visible' : 'none')
+    if (is3D) {
+      if (!m.getSource('dem')) m.addSource('dem', DEM_SOURCE)
+      m.setTerrain({ source: 'dem', exaggeration: 1.3 })
+    } else if (m.getTerrain()) {
+      m.setTerrain(null)
+    }
+  }, [is3D, styleReady])
+
+  const toggle3D = () => {
+    const m = map.current
+    if (!m) return
+    const on = !is3D
+    setIs3D(on)
+    m.easeTo(on ? { pitch: 60, bearing: m.getBearing() || -20, zoom: Math.max(m.getZoom(), 16), duration: 900 } : { pitch: 0, bearing: 0, duration: 700 })
+  }
+
+  // --- HTML markers --------------------------------------------------------
+  useEffect(() => {
+    const m = map.current
+    if (!m) return
+    const markers = results.map((p) => htmlMarker(pinSvg('#3d8bff', 16), p, 'bottom', () => handlers.current.onPick(p)).addTo(m))
+    if (results.length > 1) m.fitBounds(boundsOf(results.map((p) => [p.lat, p.lng])), { padding: 60, duration: 800, maxZoom: 16 })
+    return () => markers.forEach((mk) => mk.remove())
   }, [results])
 
-  // Selected place
   useEffect(() => {
-    const g = layers.current?.selected
-    if (!g) return
-    g.clearLayers()
-    if (selected) L.marker([selected.lat, selected.lng], { icon: selectedIcon, zIndexOffset: 1000, keyboard: false }).addTo(g)
+    const m = map.current
+    if (!m || !selected) return
+    const mk = htmlMarker(`<div class="pin-selected">${pinSvg('#ffffff', 30)}</div>`, selected, 'bottom').addTo(m)
+    mk.getElement().style.zIndex = '3'
+    return () => {
+      mk.remove()
+    }
   }, [selected])
 
-  // Route
   useEffect(() => {
-    const g = layers.current?.route
     const m = map.current
-    if (!g || !m) return
-    g.clearLayers()
-    if (origin) L.marker([origin.lat, origin.lng], { icon: dot('route-start', 14), keyboard: false }).addTo(g)
-    if (destination) L.marker([destination.lat, destination.lng], { icon: dot('route-target', 22), keyboard: false }).addTo(g)
-    if (!route) return
-    // Alternatives: muted lines underneath, tap to switch (like Google Maps)
-    alternatives.forEach((alt) => {
-      L.polyline(alt.coords, { color: '#7d8ba3', weight: 5, opacity: 0.55, lineJoin: 'round' })
-        .on('click', (e) => {
-          L.DomEvent.stopPropagation(e)
-          handlers.current.onPickAlternative(alt)
-        })
-        .addTo(g)
-    })
-    L.polyline(route.coords, { color: '#4c98ff', weight: 11, opacity: 0.18, lineJoin: 'round', interactive: false }).addTo(g)
-    L.polyline(route.coords, { color: '#5aa2ff', weight: 4.5, opacity: 1, lineJoin: 'round', interactive: false }).addTo(g)
-    // Fit once per new route set, not when merely switching between alternatives
-    const all = [route, ...alternatives]
-    const key = all.map((r) => r.distance).sort().join()
-    if (fittedFor.current?.map((r) => r.distance).sort().join() !== key) {
-      fittedFor.current = all
-      m.flyToBounds(L.latLngBounds(all.flatMap((r) => r.coords)), { paddingTopLeft: [60, 60], paddingBottomRight: [70, 130], duration: 0.9 })
-    }
-  }, [route, alternatives, origin, destination])
-
-  // User location
-  useEffect(() => {
-    const g = layers.current?.user
-    if (!g) return
-    g.clearLayers()
-    if (!userLoc) return
-    L.circle([userLoc.lat, userLoc.lng], { radius: userLoc.accuracy, color: '#3d8bff', weight: 1, opacity: 0.4, fillOpacity: 0.12 }).addTo(g)
-    L.marker([userLoc.lat, userLoc.lng], { icon: dot('user-dot', 18), keyboard: false, zIndexOffset: 900 }).addTo(g)
-  }, [userLoc])
+    if (!m) return
+    const mks = [
+      origin && htmlMarker('<div class="route-start"></div>', origin, 'center'),
+      destination && htmlMarker('<div class="route-target"></div>', destination, 'center'),
+      userLoc && htmlMarker('<div class="user-dot"></div>', userLoc, 'center'),
+    ].filter((x): x is maplibregl.Marker => !!x)
+    mks.forEach((mk) => mk.addTo(m))
+    return () => mks.forEach((mk) => mk.remove())
+  }, [origin, destination, userLoc])
 
   const nextTurn = route?.steps.find((_, i) => i > 0)
   const stats = route
@@ -226,11 +349,14 @@ export function MapView(props: Props) {
       ]
     : null
 
+  const recenter = (to: LngLatLike = [DEFAULT_CENTER.lng, DEFAULT_CENTER.lat]) => map.current?.flyTo({ center: to, zoom: DEFAULT_ZOOM, duration: 800 })
+  const rotated = Math.abs(bearing) > 0.5 || is3D
+
   return (
     <section className="anim-rise relative isolate h-full min-h-[360px] overflow-hidden rounded-[22px] bg-[#10161f]" style={{ animationDelay: '0.1s' }}>
-      {/* Leaflet owns the map element's classes, so the tint lives on a wrapper React may re-render */}
       <div className={cx('absolute inset-0', baseLayer === 'default' && vectorFailed && 'map-tint')}>
-        <div ref={el} className="absolute inset-0" aria-label="Peta" />
+        {/* maplibre-gl.css forces position:relative on the map element, so size it with h/w instead */}
+        <div ref={el} className="h-full w-full" aria-label="Peta" />
       </div>
 
       <div className="pointer-events-none absolute inset-0 z-[400] rounded-[22px] shadow-[inset_0_0_60px_rgba(5,10,18,0.55)]" />
@@ -251,23 +377,35 @@ export function MapView(props: Props) {
         </div>
       )}
 
+      {/* Compass: resets rotation/tilt first, otherwise recentres */}
       <IconButton
         variant="brand"
         size={34}
-        aria-label="Kembali ke pusat peta"
+        aria-label={rotated ? 'Hadap utara' : 'Kembali ke pusat peta'}
+        title={rotated ? 'Hadap utara' : 'Kembali ke pusat peta'}
         className="absolute right-4 top-4 z-[500]"
-        onClick={() => map.current?.flyTo([DEFAULT_CENTER.lat, DEFAULT_CENTER.lng], DEFAULT_ZOOM, { duration: 0.8 })}
+        onClick={() => {
+          const m = map.current
+          if (!m) return
+          if (rotated) {
+            setIs3D(false)
+            m.easeTo({ bearing: 0, pitch: 0, duration: 600 })
+          } else recenter()
+        }}
       >
-        <Compass size={16} strokeWidth={2} />
+        <Compass size={16} strokeWidth={2} style={{ transform: `rotate(${-bearing}deg)` }} />
       </IconButton>
 
-      {/* Map control stack: layers, my location, zoom */}
+      {/* Map control stack: 3D, layers, my location, zoom */}
       <div
         className={cx(
           'absolute right-4 z-[500] flex flex-col items-center gap-2 transition-[bottom] duration-300',
           stats ? 'bottom-[92px] sm:bottom-[104px]' : 'bottom-4',
         )}
       >
+        <MapCtl label={is3D ? 'Tampilan 2D' : 'Tampilan 3D'} onClick={toggle3D} active={is3D}>
+          <span className="text-[11px] font-semibold tracking-tight">{is3D ? '2D' : '3D'}</span>
+        </MapCtl>
         <MapCtl label="Ganti jenis peta" onClick={onCycleLayer}>
           <Layers size={15} />
         </MapCtl>

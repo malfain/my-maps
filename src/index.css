@@ -89,30 +89,25 @@ body {
 }
 
 /* ---------- Map ---------- */
-/* Tailwind preflight sets img{max-width:100%}, which collapses Leaflet tiles */
-.leaflet-container img.leaflet-tile,
-.leaflet-container .leaflet-marker-icon img {
-  max-width: none !important;
-  max-height: none !important;
-}
-
-.leaflet-container {
-  background: #10161f;
+.maplibregl-map {
   font-family: var(--font-sans);
+  background: #10161f;
 }
 
-/* Tint the dark basemap toward the slate-blue tone of the reference */
-.map-tint .leaflet-tile-pane {
+/* Fallback raster basemap: tint toward the slate-blue tone of the reference */
+.map-tint .maplibregl-canvas {
   filter: sepia(1) hue-rotate(178deg) saturate(1.9) brightness(0.82) contrast(1.08);
 }
 
-.leaflet-control-attribution {
-  background: rgba(20, 24, 30, 0.6) !important;
-  color: #6b7380 !important;
-  font-size: 9px !important;
-  border-radius: 8px 0 0 0;
+.maplibregl-ctrl-attrib.maplibregl-compact {
+  background: rgba(20, 24, 30, 0.65) !important;
+  color: #8a94a3;
+  font-size: 9px;
 }
-.leaflet-control-attribution a {
+.maplibregl-ctrl-attrib.maplibregl-compact .maplibregl-ctrl-attrib-button {
+  filter: invert(0.85);
+}
+.maplibregl-ctrl-attrib a {
   color: #8a94a3 !important;
 }
 
