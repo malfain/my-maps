@@ -27,7 +27,7 @@ export function Header({ auth, synced }: { auth: Auth; synced: boolean }) {
   }, [open])
 
   return (
-    <header className="anim-rise relative z-30 flex items-center justify-between gap-3" style={{ animationDelay: '0.2s' }}>
+    <header className="anim-rise relative z-[700] flex items-center justify-between gap-3" style={{ animationDelay: '0.2s' }}>
       <div className="flex items-center gap-3">
         <span className="lg:hidden">
           <MapsLogo size={32} />

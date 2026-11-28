@@ -16,7 +16,7 @@ export function Avatar({ src, name, size = 32, className }: { src: string; name:
       className={cx('inline-grid shrink-0 place-items-center overflow-hidden rounded-full bg-[#4a4d53] text-[10px] font-semibold', className)}
       style={{ width: size, height: size }}
     >
-      {failed ? initials : <img src={src} alt={name} className="h-full w-full object-cover" onError={() => setFailed(true)} />}
+      {failed || !src ? initials : <img src={src} alt={name} referrerPolicy="no-referrer" className="h-full w-full object-cover" onError={() => setFailed(true)} />}
     </span>
   )
 }
