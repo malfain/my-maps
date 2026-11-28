@@ -1,6 +1,7 @@
 import { Cloud, Loader2, LogOut, UserRound } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Auth } from '../lib/auth'
+import { isApp } from '../lib/native'
 import { Avatar, MapsLogo } from './ui'
 
 function GoogleG({ size = 14 }: { size?: number }) {
@@ -91,6 +92,12 @@ export function Header({ auth, synced }: { auth: Auth; synced: boolean }) {
                     <p className="text-[9.5px] text-mute">Simpan tempat di akun Anda</p>
                   </div>
                 </div>
+                {isApp() ? (
+                  <p className="mt-4 rounded-[10px] bg-field px-3 py-2.5 text-[9.5px] leading-relaxed text-mute">
+                    Login Google belum tersedia di aplikasi Android (Google memblokir login di dalam WebView). Tempat tersimpan tetap aman
+                    di HP ini; untuk sinkron antar perangkat, masuk lewat browser di my-maps-a86b8.web.app.
+                  </p>
+                ) : (
                 <button
                   type="button"
                   disabled={auth.busy}
@@ -100,6 +107,7 @@ export function Header({ auth, synced }: { auth: Auth; synced: boolean }) {
                   {auth.busy ? <Loader2 size={15} className="animate-spin" /> : <GoogleG size={16} />}
                   Lanjutkan dengan Google
                 </button>
+                )}
                 {auth.error && <p className="mt-2.5 text-center text-[9.5px] leading-relaxed text-[#ff8a8a]">{auth.error}</p>}
                 <p className="mt-3 text-center text-[9px] leading-relaxed text-dim">Masuk untuk menyinkronkan tempat tersimpan di semua perangkat.</p>
               </>

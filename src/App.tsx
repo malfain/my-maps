@@ -12,6 +12,7 @@ import { useAuth } from './lib/auth'
 import { MAX_BLOCKS, avoidancePolygons, ganjilGenapActive, ganjilGenapRoads, ganjilGenapSegments, plateAllowedToday } from './lib/ganjilGenap'
 import { useNow, usePlaceLists, usePref } from './lib/hooks'
 import { TOMTOM_KEY, jamsOnRoute, tripTraffic, type TripTraffic } from './lib/traffic'
+import { callNative, isApp } from './lib/native'
 import { useNavigation, type NavFix } from './lib/useNavigation'
 
 type UserLoc = LatLng & { accuracy: number }
@@ -272,6 +273,31 @@ export default function App() {
     else locate((loc) => begin(loc))
   }
 
+  // Android Back (app wrapper): close the innermost thing first; false lets the app exit
+  const backRef = useRef<() => boolean>(() => false)
+  backRef.current = () => {
+    if (navigating) {
+      setNavigating(false)
+      return true
+    }
+    if (selected) {
+      setSelected(null)
+      return true
+    }
+    if (category) {
+      setCategory(null)
+      return true
+    }
+    if (nav !== 'explore') {
+      setNav('explore')
+      return true
+    }
+    return false
+  }
+  useEffect(() => {
+    ;(window as unknown as { __mmBack?: () => boolean }).__mmBack = () => backRef.current()
+  }, [])
+
   const isSaved = !!selected && saved.some((s) => s.id === selected.id)
   const toggleSave = () => {
     if (!selected || selected.id.startsWith('loading-')) return
@@ -283,7 +309,8 @@ export default function App() {
     if (!selected) return
     const url = `https://www.openstreetmap.org/?mlat=${selected.lat.toFixed(6)}&mlon=${selected.lng.toFixed(6)}#map=17/${selected.lat.toFixed(6)}/${selected.lng.toFixed(6)}`
     try {
-      if (navigator.share) await navigator.share({ title: selected.name, text: selected.name, url })
+      if (isApp()) await callNative('share', `${selected.name}\n${url}`)
+      else if (navigator.share) await navigator.share({ title: selected.name, text: selected.name, url })
       else {
         await navigator.clipboard.writeText(`${selected.name}\n${url}`)
         notify('Tautan lokasi disalin')

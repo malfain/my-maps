@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { haversine, type LatLng, type Route } from './geo'
 import { bearing, cumulative, progressOn, spokenDistance, type Progress } from './nav'
+import { callNative, isApp } from './native'
 
 export type NavFix = LatLng & { accuracy: number }
 
@@ -20,6 +21,11 @@ const REROUTE_COOLDOWN_MS = 10000
 const ARRIVE_M = 30
 
 function speak(text: string) {
+  // Android WebView has no speechSynthesis: the app speaks through the phone's TTS
+  if (isApp()) {
+    callNative('speak', text)
+    return
+  }
   if (!('speechSynthesis' in window)) return
   const u = new SpeechSynthesisUtterance(text)
   u.lang = 'id-ID'
@@ -99,7 +105,15 @@ export function useNavigation({ active, route, destination, via, onReroute, onRe
 
   // Keep the screen on while navigating
   useEffect(() => {
-    if (!active || !('wakeLock' in navigator)) return
+    if (!active) return
+    if (isApp()) {
+      callNative('keepAwake', true)
+      return () => {
+        callNative('keepAwake', false)
+        callNative('stopSpeak')
+      }
+    }
+    if (!('wakeLock' in navigator)) return
     let lock: WakeLockSentinel | null = null
     const request = () =>
       navigator.wakeLock
