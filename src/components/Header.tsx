@@ -40,7 +40,7 @@ export function Header({ auth, synced }: { auth: Auth; synced: boolean }) {
           type="button"
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
-          className="flex cursor-pointer items-center gap-3 rounded-full bg-panel py-1 pl-1 transition-colors hover:bg-panel-2 sm:py-[5px] sm:pl-4 sm:pr-[5px]"
+          className="flex cursor-pointer items-center gap-3 rounded-full transition-colors active:scale-95 sm:bg-panel sm:py-[5px] sm:pl-4 sm:pr-[5px] sm:hover:bg-panel-2"
         >
           <div className="hidden text-right leading-tight sm:block">
             <p className="max-w-[160px] truncate text-[10.5px] font-medium">{auth.user ? auth.user.name : 'Masuk'}</p>
