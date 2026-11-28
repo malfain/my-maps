@@ -1,4 +1,4 @@
-import { Compass, Layers, LocateFixed, Minus, Plus, Search } from 'lucide-react'
+import { Compass, Layers, LocateFixed, Minus, Plus, Search, TrafficCone } from 'lucide-react'
 import * as maplibregl from 'maplibre-gl'
 import type { Feature, FeatureCollection } from 'geojson'
 import type { GeoJSONSource, LngLatLike, StyleSpecification } from 'maplibre-gl'
@@ -7,6 +7,7 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import { formatDistance, formatDuration, type LatLng, type Place, type Route } from '../lib/geo'
 import type { Progress } from '../lib/nav'
+import { trafficTileUrl, TOMTOM_KEY, type TripTraffic } from '../lib/traffic'
 import type { NavFix } from '../lib/useNavigation'
 import { NavHUD } from './NavHUD'
 import { DEM_SOURCE, loadNavyStyle, rasterStyle } from '../lib/mapStyle'
@@ -98,6 +99,9 @@ type Props = {
   origin: Place | null
   destination: Place | null
   via: Place | null
+  traffic: TripTraffic | null
+  showTraffic: boolean
+  onToggleTraffic: () => void
   userLoc: (LatLng & { accuracy: number }) | null
   onMapClick: (p: LatLng) => void
   onPick: (p: Place) => void
@@ -112,7 +116,7 @@ type Props = {
 }
 
 export function MapView(props: Props) {
-  const { ref, baseLayer, onCycleLayer, results, selected, route, alternatives, origin, destination, via, userLoc, onLocate, toast, showAreaSearch, onAreaSearch, nav } =
+  const { ref, baseLayer, onCycleLayer, results, selected, route, alternatives, origin, destination, via, traffic, showTraffic, onToggleTraffic, userLoc, onLocate, toast, showAreaSearch, onAreaSearch, nav } =
     props
   const navigating = !!nav
   const [following, setFollowing] = useState(true)
@@ -257,13 +261,51 @@ export function MapView(props: Props) {
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': '#5aa2ff', 'line-width': 4.5 },
       })
+      // Congested stretches of the trip, drawn over the route like Google's red/orange segments
+      m.addSource('jams', { type: 'geojson', data: EMPTY })
+      m.addLayer({
+        id: 'jam-line',
+        type: 'line',
+        source: 'jams',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': ['match', ['get', 'm'], 4, '#c81e1e', 3, '#ff4d4f', 2, '#ff9f43', '#f5c542'],
+          'line-width': 5,
+        },
+      })
     }
     ;(m.getSource('route') as GeoJSONSource).setData(route ? line(route) : EMPTY)
     ;(m.getSource('alts') as GeoJSONSource).setData(
       route ? { type: 'FeatureCollection', features: alternatives.map((a, i) => line(a, { i })) } : EMPTY,
     )
     ;(m.getSource('acc') as GeoJSONSource).setData(userLoc ? { type: 'FeatureCollection', features: [circlePolygon(userLoc, userLoc.accuracy)] } : EMPTY)
-  }, [styleReady, route, alternatives, userLoc])
+    ;(m.getSource('jams') as GeoJSONSource).setData(
+      route && traffic
+        ? {
+            type: 'FeatureCollection',
+            features: traffic.jams.map((j) => ({
+              type: 'Feature',
+              properties: { m: j.magnitude },
+              geometry: { type: 'LineString', coordinates: j.coords.map(([lat, lng]) => [lng, lat]) },
+            })),
+          }
+        : EMPTY,
+    )
+  }, [styleReady, route, alternatives, userLoc, traffic])
+
+  // Live traffic flow tiles, under the route overlays
+  useEffect(() => {
+    const m = map.current
+    if (!m || !styleReady || !styleOk.current) return
+    const has = !!m.getLayer('traffic')
+    if (showTraffic && !has && TOMTOM_KEY) {
+      m.addSource('traffic', { type: 'raster', tiles: [trafficTileUrl(TOMTOM_KEY)], tileSize: 256, attribution: 'Lalu lintas &copy; TomTom' })
+      m.addLayer({ id: 'traffic', type: 'raster', source: 'traffic', paint: { 'raster-opacity': 0.85 } }, m.getLayer('acc-fill') ? 'acc-fill' : undefined)
+    } else if (!showTraffic && has) {
+      m.removeLayer('traffic')
+      m.removeSource('traffic')
+    }
+  }, [showTraffic, styleReady])
 
   // Tap an alternative to switch to it (like Google Maps). Layer listeners survive style switches.
   useEffect(() => {
@@ -395,7 +437,7 @@ export function MapView(props: Props) {
     ? [
         { label: 'Belokan berikut', value: formatDistance(route.steps[0]?.distance ?? 0), turn: nextTurn },
         { label: 'Jarak tersisa', value: formatDistance(route.distance) },
-        { label: 'Perkiraan waktu', value: formatDuration(route.duration) },
+        { label: traffic ? 'Waktu + lalu lintas' : 'Perkiraan waktu', value: formatDuration(traffic?.travelSeconds ?? route.duration) },
       ]
     : null
 
@@ -477,6 +519,9 @@ export function MapView(props: Props) {
       >
         <MapCtl label={is3D ? 'Tampilan 2D' : 'Tampilan 3D'} onClick={toggle3D} active={is3D}>
           <span className="text-[11px] font-semibold tracking-tight">{is3D ? '2D' : '3D'}</span>
+        </MapCtl>
+        <MapCtl label={showTraffic ? 'Sembunyikan lalu lintas' : 'Tampilkan lalu lintas'} onClick={onToggleTraffic} active={showTraffic}>
+          <TrafficCone size={15} />
         </MapCtl>
         <MapCtl label="Ganti jenis peta" onClick={onCycleLayer}>
           <Layers size={15} />

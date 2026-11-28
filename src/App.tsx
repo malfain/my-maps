@@ -11,6 +11,7 @@ import { getRoutes, haversine, reverseGeocode, searchPlaces, type LatLng, type P
 import { useAuth } from './lib/auth'
 import { MAX_BLOCKS, avoidancePolygons, ganjilGenapActive, ganjilGenapRoads, ganjilGenapSegments, plateAllowedToday } from './lib/ganjilGenap'
 import { useNow, usePlaceLists, usePref } from './lib/hooks'
+import { TOMTOM_KEY, tripTraffic, type TripTraffic } from './lib/traffic'
 import { useNavigation, type NavFix } from './lib/useNavigation'
 
 type UserLoc = LatLng & { accuracy: number }
@@ -33,6 +34,8 @@ export default function App() {
   const [destination, setDestination] = useState<Place | null>(null)
   const [via, setVia] = useState<Place | null>(null)
   const [navigating, setNavigating] = useState(false)
+  const [showTraffic, setShowTraffic] = usePref('mymaps:traffic', false)
+  const [traffic, setTraffic] = useState<TripTraffic | null>(null)
   const [mode, setMode] = useState<TravelMode>('motor')
   const [avoidTolls, setAvoidTolls] = useState(false)
 
@@ -217,6 +220,23 @@ export default function App() {
     else if (!origin) locate((loc) => setOrigin(asMyLocation(loc)))
   }
 
+  // --- Live traffic for the current trip (TomTom), refreshed every 3 min while navigating ---
+  useEffect(() => {
+    setTraffic(null)
+    if (!TOMTOM_KEY || !origin || !destination || !routes.length || (mode !== 'car' && mode !== 'motor')) return
+    const ctrl = new AbortController()
+    const load = () =>
+      tripTraffic([origin, ...(via ? [via] : []), destination], mode, ctrl.signal)
+        .then(setTraffic)
+        .catch((e: Error) => e.name !== 'AbortError' && setTraffic(null))
+    load()
+    const id = navigating ? setInterval(load, 180000) : undefined
+    return () => {
+      ctrl.abort()
+      clearInterval(id)
+    }
+  }, [routes, origin, destination, via, mode, navigating])
+
   // --- Turn-by-turn navigation ---------------------------------------------
   const navigation = useNavigation({
     active: navigating,
@@ -315,6 +335,8 @@ export default function App() {
               onEV: setIsEV,
               onAvoid: setAvoidGG,
             }}
+            traffic={traffic}
+            trafficEnabled={!!TOMTOM_KEY}
             via={via}
             onVia={pickEndpoint(setVia)}
             onRemoveVia={() => setVia(null)}
@@ -414,6 +436,13 @@ export default function App() {
                   origin={origin}
                   destination={destination}
                   via={via}
+                  traffic={traffic}
+                  showTraffic={showTraffic && !!TOMTOM_KEY}
+                  onToggleTraffic={() => {
+                    if (!TOMTOM_KEY) return notify('Info lalu lintas butuh kunci TomTom (VITE_TOMTOM_KEY)')
+                    setShowTraffic((v) => !v)
+                    notify(showTraffic ? 'Lalu lintas disembunyikan' : 'Menampilkan lalu lintas live')
+                  }}
                   userLoc={userLoc}
                   onMapClick={pinAt}
                   onPick={(p) => select(p, false)}

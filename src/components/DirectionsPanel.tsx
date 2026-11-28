@@ -1,6 +1,7 @@
 import { ArrowDownUp, Bike, Car, Footprints, Loader2, Motorbike, Navigation, Plus, ShieldAlert, ShieldCheck, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { formatDistance, formatDuration, type LatLng, type Place, type Route, type TravelMode } from '../lib/geo'
+import { congestion, type TripTraffic } from '../lib/traffic'
 import { PlaceSearch } from './places'
 import { StepIcon } from './StepIcon'
 import { cx } from './ui'
@@ -45,6 +46,8 @@ type Props = {
   onDestination: (p: Place) => void
   onMode: (m: TravelMode) => void
   gg: GgInfo
+  traffic: TripTraffic | null
+  trafficEnabled: boolean
   via: Place | null
   onVia: (p: Place) => void
   onRemoveVia: () => void
@@ -199,14 +202,18 @@ export function DirectionsPanel(p: Props) {
             )}
             <div className="flex items-end justify-between">
               <div>
-                <p className="text-[9.5px] text-mute">Waktu tempuh</p>
-                <p className="mt-1 text-[20px] font-medium leading-none text-go">{formatDuration(route.duration)}</p>
+                <p className="text-[9.5px] text-mute">{p.traffic ? 'Waktu tempuh (lalu lintas saat ini)' : 'Waktu tempuh'}</p>
+                <p className="mt-1 text-[20px] font-medium leading-none text-go">{formatDuration(p.traffic?.travelSeconds ?? route.duration)}</p>
               </div>
               <div className="text-right">
                 <p className="text-[9.5px] text-mute">Jarak</p>
                 <p className="mt-1 text-[15px] font-medium leading-none">{formatDistance(route.distance)}</p>
               </div>
             </div>
+            {p.traffic && <TrafficBadge traffic={p.traffic} />}
+            {!p.trafficEnabled && (p.mode === 'car' || p.mode === 'motor') && (
+              <p className="mt-2 text-[9px] leading-relaxed text-dim">Info kemacetan live belum aktif (butuh kunci TomTom gratis).</p>
+            )}
             <button
               type="button"
               onClick={p.onStart}
@@ -287,6 +294,26 @@ function GanjilGenap({ gg, roads }: { gg: GgInfo; roads: string[] }) {
           <input type="checkbox" checked={gg.avoid} onChange={(e) => gg.onAvoid(e.target.checked)} className="peer sr-only" />
           <span className="relative h-[18px] w-8 rounded-full bg-[#45474c] transition-colors peer-checked:bg-brand after:absolute after:left-[2px] after:top-[2px] after:h-[14px] after:w-[14px] after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-[14px]" />
         </label>
+      )}
+    </div>
+  )
+}
+
+function TrafficBadge({ traffic }: { traffic: TripTraffic }) {
+  const c = congestion(traffic.delaySeconds, traffic.travelSeconds)
+  const tone = { go: 'bg-go/12 text-go', warn: 'bg-[#f5b942]/15 text-[#f5b942]', bad: 'bg-[#e5484d]/15 text-[#ff8a8a]' }[c.tone]
+  const worst = [...traffic.jams].sort((a, b) => b.delaySeconds - a.delaySeconds)[0]
+  return (
+    <div className={cx('mt-2.5 rounded-[10px] px-2.5 py-2 text-[10px]', tone)}>
+      <p className="font-semibold">
+        {c.label}
+        {traffic.delaySeconds >= 60 && ` · +${formatDuration(traffic.delaySeconds)} karena macet`}
+      </p>
+      {traffic.jams.length > 0 && (
+        <p className="mt-0.5 text-mute">
+          {traffic.jams.length} titik padat/macet di rute
+          {worst && worst.delaySeconds >= 60 ? `, terparah +${formatDuration(worst.delaySeconds)}` : ''}
+        </p>
       )}
     </div>
   )
