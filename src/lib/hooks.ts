@@ -129,3 +129,33 @@ export function usePlaceLists(uid: string | null) {
     synced: !!cloud,
   }
 }
+
+/** Small persisted preference (this browser only). */
+export function usePref<T>(key: string, initial: T) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(key)
+      return raw === null ? initial : (JSON.parse(raw) as T)
+    } catch {
+      return initial
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value))
+    } catch {
+      /* storage unavailable */
+    }
+  }, [key, value])
+  return [value, setValue] as const
+}
+
+/** Re-render every `ms` (for time-of-day rules). */
+export function useNow(ms = 60000) {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), ms)
+    return () => clearInterval(id)
+  }, [ms])
+  return now
+}

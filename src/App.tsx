@@ -9,7 +9,8 @@ import { PlaceCard } from './components/PlaceCard'
 import { LAYERS, MobileNav, Sidebar, type NavKey } from './components/Sidebar'
 import { getRoutes, haversine, reverseGeocode, searchPlaces, type LatLng, type Place, type Route, type TravelMode } from './lib/geo'
 import { useAuth } from './lib/auth'
-import { usePlaceLists } from './lib/hooks'
+import { MAX_BLOCKS, avoidancePolygons, ganjilGenapActive, ganjilGenapRoads, ganjilGenapSegments, plateAllowedToday } from './lib/ganjilGenap'
+import { useNow, usePlaceLists, usePref } from './lib/hooks'
 import { useNavigation, type NavFix } from './lib/useNavigation'
 
 type UserLoc = LatLng & { accuracy: number }
@@ -34,6 +35,24 @@ export default function App() {
   const [navigating, setNavigating] = useState(false)
   const [mode, setMode] = useState<TravelMode>('motor')
   const [avoidTolls, setAvoidTolls] = useState(false)
+
+  // Jakarta odd-even (ganjil genap): plate digit & EV status remembered on this device
+  const [plateDigit, setPlateDigit] = usePref<number | null>('mymaps:plate', null)
+  const [isEV, setIsEV] = usePref('mymaps:ev', false)
+  const [avoidGG, setAvoidGG] = usePref('mymaps:avoidGG', true)
+  const [ggAvoidFailed, setGgAvoidFailed] = useState(false)
+  const now = useNow()
+  const ggNow = ganjilGenapActive(now)
+  // Dev aid: localStorage "mymaps:ggForce"="1" pretends the rule is in force (to test on weekends/nights)
+  const ggForced = import.meta.env.DEV && (() => {
+    try {
+      return localStorage.getItem('mymaps:ggForce') === '1'
+    } catch {
+      return false
+    }
+  })()
+  const ggActive = ggNow.active || ggForced
+  const ggRestricted = mode === 'car' && !isEV && plateDigit !== null && ggActive && !plateAllowedToday(plateDigit, now)
   const [routes, setRoutes] = useState<Route[]>([])
   const [routeIndex, setRouteIndex] = useState(0)
   const route: Route | null = routes[routeIndex] ?? null
@@ -150,7 +169,30 @@ export default function App() {
     const ctrl = new AbortController()
     setRouteLoading(true)
     setRouteError(null)
-    getRoutes(origin, destination, mode, { avoidTolls }, ctrl.signal, via)
+    setGgAvoidFailed(false)
+    ;(async () => {
+      const first = await getRoutes(origin, destination, mode, { avoidTolls }, ctrl.signal, via)
+      if (!(ggRestricted && avoidGG) || !ganjilGenapSegments(first[0]).length) return first
+      // Block the restricted stretches and ask again; a second pass catches roads the detour itself uses
+      // Fewest restricted roads wins; ties go to the faster route
+      const score = (rs: Route[]) => ganjilGenapRoads(rs[0]).length * 1e6 + rs[0].duration
+      let best = first
+      let current = first
+      const polys: Array<Array<[number, number]>> = []
+      try {
+        for (let pass = 0; pass < 3 && ganjilGenapSegments(current[0]).length; pass++) {
+          const more = avoidancePolygons(current[0], MAX_BLOCKS - polys.length)
+          if (!more.length) break
+          polys.push(...more)
+          current = await getRoutes(origin, destination, mode, { avoidTolls, excludePolygons: polys }, ctrl.signal, via)
+          if (score(current) < score(best)) best = current
+        }
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') throw e
+      }
+      if (ganjilGenapSegments(best[0]).length) setGgAvoidFailed(true)
+      return best
+    })()
       .then(setRoutes)
       .catch((e: Error) => {
         if (e.name === 'AbortError') return
@@ -159,7 +201,7 @@ export default function App() {
       })
       .finally(() => !ctrl.signal.aborted && setRouteLoading(false))
     return () => ctrl.abort()
-  }, [origin, destination, via, mode, avoidTolls])
+  }, [origin, destination, via, mode, avoidTolls, ggRestricted, avoidGG])
 
   const pickEndpoint = (set: (p: Place | null) => void) => (p: Place) => {
     if (p.id === 'me') {
@@ -259,6 +301,20 @@ export default function App() {
             onOrigin={pickEndpoint(setOrigin)}
             onDestination={pickEndpoint(setDestination)}
             onMode={setMode}
+            gg={{
+              active: ggActive,
+              date: ggNow.date,
+              oddDate: ggNow.oddDate,
+              plateDigit,
+              isEV,
+              avoid: avoidGG,
+              restricted: ggRestricted,
+              avoidFailed: ggAvoidFailed,
+              roadsByRoute: routes.map(ganjilGenapRoads),
+              onPlate: setPlateDigit,
+              onEV: setIsEV,
+              onAvoid: setAvoidGG,
+            }}
             via={via}
             onVia={pickEndpoint(setVia)}
             onRemoveVia={() => setVia(null)}

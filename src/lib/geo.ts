@@ -13,6 +13,8 @@ export type RouteStep = {
   instruction: string
   /** Index into Route.coords where this maneuver begins */
   at: number
+  /** Street(s) driven during this step */
+  streets: string[]
   distance: number
   duration: number
   type: string
@@ -286,7 +288,11 @@ function instructionFor(s: OsrmStep): string {
   }
 }
 
-export type RouteOptions = { avoidTolls: boolean }
+export type RouteOptions = {
+  avoidTolls: boolean
+  /** Areas to route around, as rings of [lng, lat] (e.g. odd-even restricted roads) */
+  excludePolygons?: Array<Array<[number, number]>>
+}
 
 /** Best route first, then up to two alternatives (alternatives only exist without a via stop). */
 export async function getRoutes(
@@ -307,6 +313,7 @@ export async function getRoutes(
     costing,
     costing_options: costingOptions,
     alternates: via ? 0 : 2,
+    ...(opts.excludePolygons?.length ? { exclude_polygons: opts.excludePolygons } : {}),
     units: 'kilometers',
   }
   const res = await fetch(`${VALHALLA}?json=${encodeURIComponent(JSON.stringify(body))}`, { signal })
@@ -329,6 +336,7 @@ export async function getRoutes(
         steps.push({
           instruction: isStop ? 'Tiba di titik jemput' : instructionFor(st),
           at: offset + m.begin_shape_index,
+          streets: m.street_names ?? [],
           distance: st.distance,
           duration: st.duration,
           type: isStop ? 'stop' : st.maneuver.type,
