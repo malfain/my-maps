@@ -79,10 +79,45 @@ type PhotonFeature = {
   }
 }
 
-/** Typeahead suggestions via Photon (built for autocomplete, unlike public Nominatim). */
-export async function autocomplete(q: string, near: LatLng | undefined, signal?: AbortSignal): Promise<Place[]> {
+/**
+ * OSM often names Indonesian places in English ("Satria Stadium" for GOR Satria, "… Hospital" for RS …).
+ * Each alias turns a local word into the term OSM tends to use, so both spellings get searched.
+ */
+const ALIASES: Array<[RegExp, string]> = [
+  [/\bgor\b|\bgelanggang olahraga\b/i, 'stadium'],
+  [/\bstadion\b/i, 'stadium'],
+  [/\brsud\b|\brsu\b|\brs\b|\brumah sakit\b/i, 'hospital'],
+  [/\bpuskesmas\b/i, 'health centre'],
+  [/\bmasjid\b/i, 'mosque'],
+  [/\bgereja\b/i, 'church'],
+  [/\bklenteng\b|\bvihara\b/i, 'temple'],
+  [/\bpasar\b/i, 'market'],
+  [/\bstasiun\b/i, 'station'],
+  [/\bterminal\b/i, 'bus station'],
+  [/\bbandara\b/i, 'airport'],
+  [/\bspbu\b|\bpom bensin\b/i, 'fuel'],
+  [/\balun-alun\b|\balun alun\b/i, 'square'],
+  [/\bkantor pos\b/i, 'post office'],
+  [/\buniversitas\b|\bkampus\b/i, 'university'],
+  [/\bperpustakaan\b/i, 'library'],
+  [/\bmuseum\b/i, 'museum'],
+  [/\bkolam renang\b/i, 'swimming pool'],
+  [/\blapangan\b/i, 'field'],
+]
+
+function aliasQuery(q: string): string | null {
+  for (const [re, en] of ALIASES) {
+    if (re.test(q)) {
+      const rest = q.replace(re, ' ').replace(/\s+/g, ' ').trim()
+      return rest ? `${rest} ${en}` : null
+    }
+  }
+  return null
+}
+
+async function photon(q: string, near: LatLng | undefined, signal?: AbortSignal): Promise<Place[]> {
   // lang=default → local names (Monumen Nasional), not English
-  const params = new URLSearchParams({ q, limit: '6', lang: 'default' })
+  const params = new URLSearchParams({ q, limit: '7', lang: 'default' })
   if (near) {
     params.set('lat', near.lat.toFixed(4))
     params.set('lon', near.lng.toFixed(4))
@@ -90,13 +125,7 @@ export async function autocomplete(q: string, near: LatLng | undefined, signal?:
   const res = await fetch(`https://photon.komoot.io/api/?${params}`, { signal })
   if (!res.ok) throw new Error('Pencarian gagal')
   const data = (await res.json()) as { features: PhotonFeature[] }
-  const seen = new Set<string>()
-  return data.features.filter((f) => {
-    const id = `${f.properties.osm_type}${f.properties.osm_id}`
-    if (seen.has(id)) return false
-    seen.add(id)
-    return true
-  }).map(({ geometry, properties: p }) => {
+  return data.features.map(({ geometry, properties: p }) => {
     const street = [p.street, p.housenumber].filter(Boolean).join(' ')
     const name = p.name || street || p.city || 'Tanpa nama'
     return {
@@ -108,6 +137,17 @@ export async function autocomplete(q: string, near: LatLng | undefined, signal?:
       kind: p.osm_value && p.osm_value !== 'yes' ? p.osm_value.replace(/_/g, ' ') : undefined,
     }
   })
+}
+
+/** Typeahead suggestions via Photon (built for autocomplete, unlike public Nominatim). */
+export async function autocomplete(q: string, near: LatLng | undefined, signal?: AbortSignal): Promise<Place[]> {
+  const alt = aliasQuery(q)
+  const [main, extra] = await Promise.all([photon(q, near, signal), alt ? photon(alt, near, signal).catch(() => []) : Promise.resolve([])])
+  const seen = new Set<string>()
+  const merged = [...main, ...extra].filter((p) => !seen.has(p.id) && seen.add(p.id))
+  // Closest to the map view first, like Google; keep the API's order when there's no reference point
+  if (near) merged.sort((a, b) => haversine(near, a) - haversine(near, b))
+  return merged.slice(0, 8)
 }
 
 export async function reverseGeocode({ lat, lng }: LatLng, signal?: AbortSignal): Promise<Place> {
