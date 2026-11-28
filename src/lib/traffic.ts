@@ -1,4 +1,4 @@
-import type { LatLng, TravelMode } from './geo'
+import { haversine, type LatLng, type Route, type TravelMode } from './geo'
 
 /**
  * Live traffic from TomTom (Freemium, no credit card): flow tiles for the map and
@@ -72,4 +72,13 @@ export function congestion(delaySeconds: number, travelSeconds: number) {
   if (delaySeconds < 120 || ratio < 0.08) return { label: 'Lancar', tone: 'go' as const }
   if (delaySeconds < 600 && ratio < 0.25) return { label: 'Padat', tone: 'warn' as const }
   return { label: 'Macet', tone: 'bad' as const }
+}
+
+/** TomTom picks its own path; keep only jams that lie on our route (midpoint within ~40 m of it). */
+export function jamsOnRoute(jams: Jam[], route: Route): Jam[] {
+  const pts = route.coords.filter((_, i) => i % 2 === 0).map(([lat, lng]) => ({ lat, lng }))
+  return jams.filter((j) => {
+    const [lat, lng] = j.coords[Math.floor(j.coords.length / 2)]
+    return pts.some((p) => haversine(p, { lat, lng }) < 40)
+  })
 }

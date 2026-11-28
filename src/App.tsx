@@ -11,7 +11,7 @@ import { getRoutes, haversine, reverseGeocode, searchPlaces, type LatLng, type P
 import { useAuth } from './lib/auth'
 import { MAX_BLOCKS, avoidancePolygons, ganjilGenapActive, ganjilGenapRoads, ganjilGenapSegments, plateAllowedToday } from './lib/ganjilGenap'
 import { useNow, usePlaceLists, usePref } from './lib/hooks'
-import { TOMTOM_KEY, tripTraffic, type TripTraffic } from './lib/traffic'
+import { TOMTOM_KEY, jamsOnRoute, tripTraffic, type TripTraffic } from './lib/traffic'
 import { useNavigation, type NavFix } from './lib/useNavigation'
 
 type UserLoc = LatLng & { accuracy: number }
@@ -237,6 +237,8 @@ export default function App() {
     }
   }, [routes, origin, destination, via, mode, navigating])
 
+  const routeTraffic = useMemo(() => (traffic && route ? { ...traffic, jams: jamsOnRoute(traffic.jams, route) } : null), [traffic, route])
+
   // --- Turn-by-turn navigation ---------------------------------------------
   const navigation = useNavigation({
     active: navigating,
@@ -335,7 +337,7 @@ export default function App() {
               onEV: setIsEV,
               onAvoid: setAvoidGG,
             }}
-            traffic={traffic}
+            traffic={routeTraffic}
             trafficEnabled={!!TOMTOM_KEY}
             via={via}
             onVia={pickEndpoint(setVia)}
@@ -436,7 +438,7 @@ export default function App() {
                   origin={origin}
                   destination={destination}
                   via={via}
-                  traffic={traffic}
+                  traffic={routeTraffic}
                   showTraffic={showTraffic && !!TOMTOM_KEY}
                   onToggleTraffic={() => {
                     if (!TOMTOM_KEY) return notify('Info lalu lintas butuh kunci TomTom (VITE_TOMTOM_KEY)')
