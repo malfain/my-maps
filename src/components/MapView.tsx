@@ -170,11 +170,13 @@ export function MapView(props: Props) {
       setStyleReady((n) => n + 1)
     })
     // Start with the credits collapsed to the (i) button so they don't cover the map
-    m.once('load', () => {
+    // MapLibre re-expands it whenever the credits change (style switch, new source), so collapse after each settle
+    const collapseAttrib = () => {
       const attrib = el.current?.querySelector('.maplibregl-ctrl-attrib')
       attrib?.classList.remove('maplibregl-compact-show')
       attrib?.removeAttribute('open')
-    })
+    }
+    m.on('style.load', () => m.once('idle', collapseAttrib))
     m.on('rotate', () => setBearing(m.getBearing()))
     m.on('pitchend', () => setIs3D(m.getPitch() > 10))
 
