@@ -6,7 +6,7 @@ import { ListPanel } from './components/ListPanel'
 import { MapView, type BaseLayer, type MapHandle } from './components/MapView'
 import { PlaceCard } from './components/PlaceCard'
 import { LAYERS, MobileNav, Sidebar, type NavKey } from './components/Sidebar'
-import { getRoute, reverseGeocode, searchPlaces, type LatLng, type Place, type Route, type TravelMode } from './lib/geo'
+import { getRoutes, reverseGeocode, searchPlaces, type LatLng, type Place, type Route, type TravelMode } from './lib/geo'
 import { useAuth } from './lib/auth'
 import { usePlaceLists } from './lib/hooks'
 
@@ -28,8 +28,11 @@ export default function App() {
   const [userLoc, setUserLoc] = useState<UserLoc | null>(null)
   const [origin, setOrigin] = useState<Place | null>(null)
   const [destination, setDestination] = useState<Place | null>(null)
-  const [mode, setMode] = useState<TravelMode>('car')
-  const [route, setRoute] = useState<Route | null>(null)
+  const [mode, setMode] = useState<TravelMode>('motor')
+  const [avoidTolls, setAvoidTolls] = useState(false)
+  const [routes, setRoutes] = useState<Route[]>([])
+  const [routeIndex, setRouteIndex] = useState(0)
+  const route: Route | null = routes[routeIndex] ?? null
   const [routeLoading, setRouteLoading] = useState(false)
   const [routeError, setRouteError] = useState<string | null>(null)
 
@@ -132,7 +135,8 @@ export default function App() {
 
   // --- Routing -----------------------------------------------------------
   useEffect(() => {
-    setRoute(null)
+    setRoutes([])
+    setRouteIndex(0)
     if (!origin || !destination) {
       setRouteError(null)
       setRouteLoading(false)
@@ -141,16 +145,16 @@ export default function App() {
     const ctrl = new AbortController()
     setRouteLoading(true)
     setRouteError(null)
-    getRoute(origin, destination, mode, ctrl.signal)
-      .then(setRoute)
-      .catch((e) => {
+    getRoutes(origin, destination, mode, { avoidTolls }, ctrl.signal)
+      .then(setRoutes)
+      .catch((e: Error) => {
         if (e.name === 'AbortError') return
-        setRoute(null)
+        setRoutes([])
         setRouteError('Rute tidak ditemukan untuk mode ini.')
       })
       .finally(() => !ctrl.signal.aborted && setRouteLoading(false))
     return () => ctrl.abort()
-  }, [origin, destination, mode])
+  }, [origin, destination, mode, avoidTolls])
 
   const pickEndpoint = (set: (p: Place | null) => void) => (p: Place) => {
     if (p.id === 'me') {
@@ -205,7 +209,11 @@ export default function App() {
             origin={origin}
             destination={destination}
             mode={mode}
-            route={route}
+            routes={routes}
+            routeIndex={routeIndex}
+            onRouteIndex={setRouteIndex}
+            avoidTolls={avoidTolls}
+            onAvoidTolls={setAvoidTolls}
             loading={routeLoading}
             error={routeError}
             userLoc={userLoc}
@@ -301,6 +309,8 @@ export default function App() {
                 results={results}
                 selected={selected}
                 route={route}
+                alternatives={routes.filter((_, i) => i !== routeIndex)}
+                onPickAlternative={(r) => setRouteIndex(routes.indexOf(r))}
                 origin={origin}
                 destination={destination}
                 userLoc={userLoc}

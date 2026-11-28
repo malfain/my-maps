@@ -1,6 +1,6 @@
 import L from 'leaflet'
 import { Compass, Layers, LocateFixed, Minus, Plus, Search } from 'lucide-react'
-import { useEffect, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import { formatDistance, formatDuration, type LatLng, type Place, type Route } from '../lib/geo'
 import { StepIcon } from './StepIcon'
 import { IconButton, cx } from './ui'
@@ -18,6 +18,7 @@ const DEFAULT_ZOOM = 13
 
 const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services'
 const BASES: Record<BaseLayer, Array<{ url: string; opts: L.TileLayerOptions }>> = {
+  // Raster fallback for "default" if the vector basemap can't load
   default: [
     { url: `${ESRI}/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, opts: { maxZoom: 16, attribution: 'Tiles &copy; Esri' } },
     { url: `${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, opts: { maxZoom: 16 } },
@@ -33,7 +34,7 @@ const BASES: Record<BaseLayer, Array<{ url: string; opts: L.TileLayerOptions }>>
     },
   ],
 }
-const MAX_ZOOM: Record<BaseLayer, number> = { default: 16, satellite: 19, terrain: 17 }
+const MAX_ZOOM: Record<BaseLayer, number> = { default: 20, satellite: 19, terrain: 17 }
 
 const pinSvg = (fill: string, size: number) =>
   `<svg class="poi-pin" width="${size}" height="${Math.round(size * 1.28)}" viewBox="0 0 14 18"><path d="M7 0C3.1 0 0 3 0 6.8 0 11.6 7 18 7 18s7-6.4 7-11.2C14 3 10.9 0 7 0z" fill="${fill}"/><circle cx="7" cy="6.8" r="2.6" fill="#0f1a2b"/></svg>`
@@ -49,6 +50,8 @@ type Props = {
   results: Place[]
   selected: Place | null
   route: Route | null
+  alternatives: Route[]
+  onPickAlternative: (r: Route) => void
   origin: Place | null
   destination: Place | null
   userLoc: (LatLng & { accuracy: number }) | null
@@ -63,14 +66,16 @@ type Props = {
 }
 
 export function MapView(props: Props) {
-  const { ref, baseLayer, onCycleLayer, results, selected, route, origin, destination, userLoc, onLocate, toast, showAreaSearch, onAreaSearch } = props
+  const { ref, baseLayer, onCycleLayer, results, selected, route, alternatives, origin, destination, userLoc, onLocate, toast, showAreaSearch, onAreaSearch } = props
   const el = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map | null>(null)
   const layers = useRef<Record<'base' | 'results' | 'selected' | 'route' | 'user', L.LayerGroup> | null>(null)
-  const handlers = useRef({ onMapClick: props.onMapClick, onPick: props.onPick, onUserMove: props.onUserMove })
+  const [vectorFailed, setVectorFailed] = useState(false)
+  const handlers = useRef({ onMapClick: props.onMapClick, onPick: props.onPick, onUserMove: props.onUserMove, onPickAlternative: props.onPickAlternative })
   useEffect(() => {
-    handlers.current = { onMapClick: props.onMapClick, onPick: props.onPick, onUserMove: props.onUserMove }
+    handlers.current = { onMapClick: props.onMapClick, onPick: props.onPick, onUserMove: props.onUserMove, onPickAlternative: props.onPickAlternative }
   })
+  const fittedFor = useRef<Route[] | null>(null)
 
   useImperativeHandle(ref, () => ({
     flyTo: (p, zoom) => {
@@ -127,8 +132,27 @@ export function MapView(props: Props) {
     const g = layers.current?.base
     if (!m || !g) return
     g.clearLayers()
-    BASES[baseLayer].forEach((t) => L.tileLayer(t.url, t.opts).addTo(g))
     m.setMaxZoom(MAX_ZOOM[baseLayer])
+    const raster = (b: BaseLayer) => BASES[b].forEach((t) => L.tileLayer(t.url, t.opts).addTo(g))
+    if (baseLayer !== 'default') {
+      raster(baseLayer)
+      return
+    }
+    // Detailed vector map (every OSM road, POI icons); loaded lazily to keep first paint light
+    let cancelled = false
+    Promise.all([import('./vectorBase'), import('../lib/mapStyle').then((s) => s.loadNavyStyle())])
+      .then(([{ createVectorLayer }, style]) => {
+        if (!cancelled) createVectorLayer(style).addTo(g)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setVectorFailed(true)
+        m.setMaxZoom(16)
+        raster('default')
+      })
+    return () => {
+      cancelled = true
+    }
   }, [baseLayer])
 
   // Search / category results
@@ -163,10 +187,25 @@ export function MapView(props: Props) {
     if (origin) L.marker([origin.lat, origin.lng], { icon: dot('route-start', 14), keyboard: false }).addTo(g)
     if (destination) L.marker([destination.lat, destination.lng], { icon: dot('route-target', 22), keyboard: false }).addTo(g)
     if (!route) return
-    L.polyline(route.coords, { color: '#4c98ff', weight: 11, opacity: 0.18, lineJoin: 'round' }).addTo(g)
-    L.polyline(route.coords, { color: '#5aa2ff', weight: 4.5, opacity: 1, lineJoin: 'round' }).addTo(g)
-    m.flyToBounds(L.latLngBounds(route.coords), { paddingTopLeft: [60, 60], paddingBottomRight: [70, 130], duration: 0.9 })
-  }, [route, origin, destination])
+    // Alternatives: muted lines underneath, tap to switch (like Google Maps)
+    alternatives.forEach((alt) => {
+      L.polyline(alt.coords, { color: '#7d8ba3', weight: 5, opacity: 0.55, lineJoin: 'round' })
+        .on('click', (e) => {
+          L.DomEvent.stopPropagation(e)
+          handlers.current.onPickAlternative(alt)
+        })
+        .addTo(g)
+    })
+    L.polyline(route.coords, { color: '#4c98ff', weight: 11, opacity: 0.18, lineJoin: 'round', interactive: false }).addTo(g)
+    L.polyline(route.coords, { color: '#5aa2ff', weight: 4.5, opacity: 1, lineJoin: 'round', interactive: false }).addTo(g)
+    // Fit once per new route set, not when merely switching between alternatives
+    const all = [route, ...alternatives]
+    const key = all.map((r) => r.distance).sort().join()
+    if (fittedFor.current?.map((r) => r.distance).sort().join() !== key) {
+      fittedFor.current = all
+      m.flyToBounds(L.latLngBounds(all.flatMap((r) => r.coords)), { paddingTopLeft: [60, 60], paddingBottomRight: [70, 130], duration: 0.9 })
+    }
+  }, [route, alternatives, origin, destination])
 
   // User location
   useEffect(() => {
@@ -190,7 +229,7 @@ export function MapView(props: Props) {
   return (
     <section className="anim-rise relative isolate h-full min-h-[360px] overflow-hidden rounded-[22px] bg-[#10161f]" style={{ animationDelay: '0.1s' }}>
       {/* Leaflet owns the map element's classes, so the tint lives on a wrapper React may re-render */}
-      <div className={cx('absolute inset-0', baseLayer === 'default' && 'map-tint')}>
+      <div className={cx('absolute inset-0', baseLayer === 'default' && vectorFailed && 'map-tint')}>
         <div ref={el} className="absolute inset-0" aria-label="Peta" />
       </div>
 

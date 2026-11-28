@@ -7,7 +7,7 @@ export type Place = LatLng & {
   kind?: string
 }
 
-export type TravelMode = 'car' | 'bike' | 'foot'
+export type TravelMode = 'car' | 'motor' | 'bike' | 'foot'
 
 export type RouteStep = {
   instruction: string
@@ -81,7 +81,8 @@ type PhotonFeature = {
 
 /** Typeahead suggestions via Photon (built for autocomplete, unlike public Nominatim). */
 export async function autocomplete(q: string, near: LatLng | undefined, signal?: AbortSignal): Promise<Place[]> {
-  const params = new URLSearchParams({ q, limit: '6' })
+  // lang=default → local names (Monumen Nasional), not English
+  const params = new URLSearchParams({ q, limit: '6', lang: 'default' })
   if (near) {
     params.set('lat', near.lat.toFixed(4))
     params.set('lon', near.lng.toFixed(4))
@@ -118,17 +119,74 @@ export async function reverseGeocode({ lat, lng }: LatLng, signal?: AbortSignal)
   }
 }
 
-const ROUTERS: Record<TravelMode, string> = {
-  car: 'https://routing.openstreetmap.de/routed-car/route/v1/driving',
-  bike: 'https://routing.openstreetmap.de/routed-bike/route/v1/driving',
-  foot: 'https://routing.openstreetmap.de/routed-foot/route/v1/driving',
-}
+// Valhalla (FOSSGIS public instance): motorcycle profile, toll avoidance and alternatives
+const VALHALLA = 'https://valhalla1.openstreetmap.de/route'
+const COSTING: Record<TravelMode, string> = { car: 'auto', motor: 'motorcycle', bike: 'bicycle', foot: 'pedestrian' }
 
 type OsrmStep = {
   distance: number
   duration: number
   name: string
   maneuver: { type: string; modifier?: string; exit?: number; bearing_after?: number }
+}
+
+type ValhallaManeuver = {
+  type: number
+  length: number
+  time: number
+  street_names?: string[]
+  roundabout_exit_count?: number
+  bearing_after?: number
+}
+
+// Valhalla maneuver type → OSRM-style type/modifier (shared by instruction text and icons)
+const VTYPE: Record<number, [string, string?]> = {
+  1: ['depart'], 2: ['depart'], 3: ['depart'],
+  4: ['arrive'], 5: ['arrive'], 6: ['arrive'],
+  7: ['new name', 'straight'], 8: ['continue', 'straight'], 22: ['continue', 'straight'],
+  9: ['turn', 'slight right'], 10: ['turn', 'right'], 11: ['turn', 'sharp right'],
+  12: ['turn', 'uturn'], 13: ['turn', 'uturn'],
+  14: ['turn', 'sharp left'], 15: ['turn', 'left'], 16: ['turn', 'slight left'],
+  17: ['on ramp', 'straight'], 18: ['on ramp', 'right'], 19: ['on ramp', 'left'],
+  20: ['off ramp', 'right'], 21: ['off ramp', 'left'],
+  23: ['fork', 'right'], 24: ['fork', 'left'],
+  25: ['merge', 'straight'], 37: ['merge', 'right'], 38: ['merge', 'left'],
+  26: ['roundabout'], 27: ['continue', 'straight'],
+}
+
+function toStep(m: ValhallaManeuver): OsrmStep {
+  const [type, modifier] = VTYPE[m.type] ?? ['continue', 'straight']
+  return {
+    distance: m.length * 1000,
+    duration: m.time,
+    name: m.street_names?.[0] ?? '',
+    maneuver: { type, modifier, exit: m.roundabout_exit_count, bearing_after: m.bearing_after },
+  }
+}
+
+/** Google's encoded polyline with 6-digit precision (Valhalla's shape format). */
+function decodePolyline6(str: string): Array<[number, number]> {
+  const out: Array<[number, number]> = []
+  let i = 0
+  let lat = 0
+  let lng = 0
+  while (i < str.length) {
+    for (const axis of [0, 1]) {
+      let shift = 0
+      let result = 0
+      let b: number
+      do {
+        b = str.charCodeAt(i++) - 63
+        result |= (b & 0x1f) << shift
+        shift += 5
+      } while (b >= 0x20)
+      const delta = result & 1 ? ~(result >> 1) : result >> 1
+      if (axis === 0) lat += delta
+      else lng += delta
+    }
+    out.push([lat / 1e6, lng / 1e6])
+  }
+  return out
 }
 
 const MODIFIER_ID: Record<string, string> = {
@@ -151,12 +209,14 @@ function instructionFor(s: OsrmStep): string {
   const side = modifier && modifier !== 'straight' ? ` ${dir}` : ''
   switch (type) {
     case 'depart':
-      return `Mulai ke arah ${COMPASS[Math.round((bearing_after ?? 0) / 45) % 8]}${s.name ? ` di ${s.name}` : ''}`
+      return bearing_after === undefined
+        ? `Mulai${s.name ? ` di ${s.name}` : ''}`
+        : `Mulai ke arah ${COMPASS[Math.round(bearing_after / 45) % 8]}${s.name ? ` di ${s.name}` : ''}`
     case 'arrive':
       return 'Tiba di tujuan'
     case 'roundabout':
     case 'rotary':
-      return `Di bundaran, ambil exit ke-${exit ?? 1}${road}`
+      return exit ? `Masuk bundaran, ambil exit ke-${exit}${road}` : `Masuk bundaran${road}`
     case 'merge':
       return `Bergabung${side}${road}`
     case 'on ramp':
@@ -177,25 +237,47 @@ function instructionFor(s: OsrmStep): string {
   }
 }
 
-export async function getRoute(from: LatLng, to: LatLng, mode: TravelMode, signal?: AbortSignal): Promise<Route> {
-  const url = `${ROUTERS[mode]}/${from.lng},${from.lat};${to.lng},${to.lat}?overview=full&geometries=geojson&steps=true`
-  const res = await fetch(url, { signal })
-  const data = await res.json()
-  if (!res.ok || data.code !== 'Ok' || !data.routes?.length) throw new Error('Rute tidak ditemukan')
-  const r = data.routes[0]
-  const steps: OsrmStep[] = r.legs.flatMap((l: { steps: OsrmStep[] }) => l.steps)
-  return {
-    distance: r.distance,
-    duration: r.duration,
-    coords: r.geometry.coordinates.map(([lng, lat]: [number, number]) => [lat, lng]),
-    steps: steps.map((s) => ({
-      instruction: instructionFor(s),
-      distance: s.distance,
-      duration: s.duration,
-      type: s.maneuver.type,
-      modifier: s.maneuver.modifier,
-    })),
+export type RouteOptions = { avoidTolls: boolean }
+
+/** Best route first, then up to two alternatives. */
+export async function getRoutes(from: LatLng, to: LatLng, mode: TravelMode, opts: RouteOptions, signal?: AbortSignal): Promise<Route[]> {
+  const costing = COSTING[mode]
+  const costingOptions: Record<string, Record<string, number>> = {}
+  // Motorbikes may not use Indonesian toll roads, so the motor profile always avoids them
+  if (mode === 'car' && opts.avoidTolls) costingOptions.auto = { use_tolls: 0 }
+  if (mode === 'motor') costingOptions.motorcycle = { use_tolls: 0, use_highways: 0.2 }
+  const body = {
+    locations: [
+      { lat: from.lat, lon: from.lng },
+      { lat: to.lat, lon: to.lng },
+    ],
+    costing,
+    costing_options: costingOptions,
+    alternates: 2,
+    units: 'kilometers',
   }
+  const res = await fetch(`${VALHALLA}?json=${encodeURIComponent(JSON.stringify(body))}`, { signal })
+  const data = await res.json()
+  if (!res.ok || !data.trip) throw new Error('Rute tidak ditemukan')
+  const trips = [data.trip, ...((data.alternates ?? []) as Array<{ trip: unknown }>).map((a) => a.trip)] as Array<{
+    summary: { length: number; time: number }
+    legs: Array<{ shape: string; maneuvers: ValhallaManeuver[] }>
+  }>
+  return trips.map((t) => {
+    const steps = t.legs.flatMap((l) => l.maneuvers).map(toStep)
+    return {
+      distance: t.summary.length * 1000,
+      duration: t.summary.time,
+      coords: t.legs.flatMap((l) => decodePolyline6(l.shape)),
+      steps: steps.map((st) => ({
+        instruction: instructionFor(st),
+        distance: st.distance,
+        duration: st.duration,
+        type: st.maneuver.type,
+        modifier: st.maneuver.modifier,
+      })),
+    }
+  })
 }
 
 export function formatDistance(m: number) {
