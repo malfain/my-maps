@@ -1,109 +1,57 @@
+import { onAuthStateChanged, signInWithPopup, signInWithRedirect, signOut as fbSignOut, type User } from 'firebase/auth'
+import { FirebaseError } from 'firebase/app'
 import { useCallback, useEffect, useState } from 'react'
+import { auth, googleProvider } from './firebase'
 
-/** Google Identity Services ("Sign in with Google") — client-side only. */
-export type GoogleUser = { sub: string; name: string; email: string; picture: string }
+export type AppUser = { uid: string; name: string; email: string; picture: string }
 
-type CredentialResponse = { credential: string }
-type GoogleId = {
-  initialize: (cfg: { client_id: string; callback: (r: CredentialResponse) => void; auto_select?: boolean; ux_mode?: 'popup' }) => void
-  renderButton: (el: HTMLElement, opts: Record<string, string | number>) => void
-  disableAutoSelect: () => void
-}
-declare global {
-  interface Window {
-    google?: { accounts: { id: GoogleId } }
-  }
-}
+const toAppUser = (u: User): AppUser => ({
+  uid: u.uid,
+  name: u.displayName ?? u.email ?? 'Pengguna',
+  email: u.email ?? '',
+  picture: u.photoURL ?? '',
+})
 
-export const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() || ''
-const STORAGE_KEY = 'mymaps:user'
-
-let scriptPromise: Promise<void> | null = null
-function loadGsi() {
-  scriptPromise ??= new Promise((resolve, reject) => {
-    const s = document.createElement('script')
-    s.src = 'https://accounts.google.com/gsi/client'
-    s.async = true
-    s.onload = () => resolve()
-    s.onerror = () => {
-      scriptPromise = null
-      reject(new Error('Gagal memuat Google Sign-In'))
-    }
-    document.head.appendChild(s)
-  })
-  return scriptPromise
+const AUTH_ERRORS: Record<string, string> = {
+  'auth/unauthorized-domain': 'Domain ini belum diizinkan di Firebase Authentication → Settings → Authorized domains.',
+  'auth/operation-not-allowed': 'Login Google belum diaktifkan di Firebase Authentication → Sign-in method.',
+  'auth/network-request-failed': 'Koneksi bermasalah. Coba lagi.',
 }
 
-function decodeJwt(token: string): GoogleUser {
-  const b64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
-  const json = decodeURIComponent(
-    atob(b64)
-      .split('')
-      .map((c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'))
-      .join(''),
-  )
-  const p = JSON.parse(json)
-  return { sub: p.sub, name: p.name, email: p.email, picture: p.picture }
-}
-
-function readStored(): GoogleUser | null {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null')
-  } catch {
-    return null
-  }
-}
-
-export function useGoogleAuth() {
-  const [user, setUser] = useState<GoogleUser | null>(readStored)
+/** Firebase Authentication with Google. */
+export function useAuth() {
+  const [user, setUser] = useState<AppUser | null>(() => (auth.currentUser ? toAppUser(auth.currentUser) : null))
   const [ready, setReady] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (!GOOGLE_CLIENT_ID) return
-    let alive = true
-    loadGsi()
-      .then(() => {
-        if (!alive || !window.google) return
-        window.google.accounts.id.initialize({
-          client_id: GOOGLE_CLIENT_ID,
-          ux_mode: 'popup',
-          callback: (r) => {
-            const u = decodeJwt(r.credential)
-            setUser(u)
-            try {
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(u))
-            } catch {
-              /* ignore */
-            }
-          },
-        })
+  useEffect(
+    () =>
+      onAuthStateChanged(auth, (u) => {
+        setUser(u ? toAppUser(u) : null)
         setReady(true)
-      })
-      .catch((e: Error) => alive && setError(e.message))
-    return () => {
-      alive = false
-    }
-  }, [])
-
-  const renderButton = useCallback(
-    (el: HTMLElement | null) => {
-      if (!el || !ready || !window.google) return
-      el.innerHTML = ''
-      window.google.accounts.id.renderButton(el, { theme: 'filled_black', shape: 'pill', size: 'large', text: 'signin_with', locale: 'id', width: 240 })
-    },
-    [ready],
+      }),
+    [],
   )
 
-  const signOut = useCallback(() => {
-    window.google?.accounts.id.disableAutoSelect()
-    setUser(null)
+  const signIn = useCallback(async () => {
+    setError(null)
+    setBusy(true)
     try {
-      localStorage.removeItem(STORAGE_KEY)
-    } catch {
-      /* ignore */
+      await signInWithPopup(auth, googleProvider)
+    } catch (e) {
+      const code = e instanceof FirebaseError ? e.code : ''
+      if (code === 'auth/popup-blocked') await signInWithRedirect(auth, googleProvider)
+      else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request')
+        setError(AUTH_ERRORS[code] ?? 'Gagal masuk. Coba lagi.')
+    } finally {
+      setBusy(false)
     }
   }, [])
 
-  return { user, ready, error, configured: !!GOOGLE_CLIENT_ID, renderButton, signOut }
+  const signOut = useCallback(() => fbSignOut(auth), [])
+
+  return { user, ready, busy, error, signIn, signOut }
 }
+
+export type Auth = ReturnType<typeof useAuth>

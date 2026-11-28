@@ -8,7 +8,7 @@ Aplikasi peta dengan tampilan dashboard gelap (glass + aksen biru) dan fitur ala
 - Rute mobil / sepeda / jalan kaki + petunjuk belokan (OSRM, routing.openstreetmap.de)
 - Lokasi saya, zoom, jenis peta (Default, Satelit, Medan)
 - Tersimpan & Terakhir dilihat (disimpan di browser)
-- Login dengan Google (Google Identity Services)
+- Login dengan Google (Firebase Auth) + sinkron data (Firestore)
 
 ## Menjalankan
 
@@ -17,10 +17,15 @@ npm install
 npm run dev
 ```
 
-## Login Google
+## Firebase (login & database)
 
-1. Buka https://console.cloud.google.com/apis/credentials → **Create credentials → OAuth client ID** → tipe **Web application**.
-2. Di **Authorized JavaScript origins** tambahkan `http://localhost:5180` (dan domain produksi bila ada).
-3. Salin `.env.example` menjadi `.env.local`, isi `VITE_GOOGLE_CLIENT_ID=...`, lalu jalankan ulang `npm run dev`.
+- Login: Firebase Authentication (Google).
+- Data Tersimpan & Terakhir dilihat: Firestore `users/{uid}`, tersinkron antar perangkat. Tanpa login → disimpan di browser.
+- Aturan keamanan: `firestore.rules` (tiap user hanya bisa baca/tulis datanya sendiri).
 
-Login hanya di sisi browser (tanpa backend): profil Google dibaca dari ID token untuk menampilkan nama, email, dan foto.
+## Deploy
+
+```bash
+npx firebase-tools login      # sekali saja
+npx firebase-tools deploy     # build + hosting + firestore rules
+```

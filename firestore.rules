@@ -1,0 +1,23 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // One document per signed-in user: users/{uid} = { saved: [...], recent: [...], updatedAt }
+    match /users/{uid} {
+      function isOwner() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+      function validShape() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['saved', 'recent', 'updatedAt'])
+          && (!('saved' in d) || (d.saved is list && d.saved.size() <= 500))
+          && (!('recent' in d) || (d.recent is list && d.recent.size() <= 20));
+      }
+      allow read, delete: if isOwner();
+      allow create, update: if isOwner() && validShape();
+    }
+    // Everything else is closed
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

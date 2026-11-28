@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore'
+import { useEffect, useRef, useState } from 'react'
+import { db } from './firebase'
 import { autocomplete, type LatLng, type Place } from './geo'
 
 /** Debounced typeahead. `skip` = a value set by picking a suggestion (no request for it). */
@@ -51,4 +53,79 @@ export function useStoredList<T>(key: string) {
     }
   }, [key, items])
   return [items, setItems] as const
+}
+
+type Lists = { saved: Place[]; recent: Place[] }
+type Updater = (xs: Place[]) => Place[]
+const MAX: Record<keyof Lists, number> = { saved: 500, recent: 20 }
+
+const unionById = (a: Place[], b: Place[], max: number) => [...a, ...b.filter((x) => !a.some((y) => y.id === x.id))].slice(0, max)
+// Firestore rejects `undefined` fields (e.g. a place without `kind`)
+const clean = (xs: Place[]) => JSON.parse(JSON.stringify(xs)) as Place[]
+
+/**
+ * Saved & recent places. Signed out → this browser's localStorage.
+ * Signed in → Firestore `users/{uid}`, live-synced across devices; device-only items are folded in on first sync.
+ */
+export function usePlaceLists(uid: string | null) {
+  const [localSaved, setLocalSaved] = useStoredList<Place>('mymaps:saved')
+  const [localRecent, setLocalRecent] = useStoredList<Place>('mymaps:recent')
+  const [cloud, setCloud] = useState<Lists | null>(null)
+  const cloudRef = useRef<Lists | null>(null)
+  const localRef = useRef<Lists>({ saved: localSaved, recent: localRecent })
+  localRef.current = { saved: localSaved, recent: localRecent }
+
+  useEffect(() => {
+    cloudRef.current = null
+    setCloud(null)
+    if (!uid) return
+    const ref = doc(db, 'users', uid)
+    let first = true
+    return onSnapshot(
+      ref,
+      (snap) => {
+        const d = snap.data() as Partial<Lists> | undefined
+        let next: Lists = { saved: Array.isArray(d?.saved) ? d.saved : [], recent: Array.isArray(d?.recent) ? d.recent : [] }
+        if (first) {
+          first = false
+          const merged = {
+            saved: unionById(next.saved, localRef.current.saved, MAX.saved),
+            recent: unionById(next.recent, localRef.current.recent, MAX.recent),
+          }
+          if (merged.saved.length !== next.saved.length || merged.recent.length !== next.recent.length) {
+            setDoc(ref, { saved: clean(merged.saved), recent: clean(merged.recent), updatedAt: serverTimestamp() }, { merge: true })
+          }
+          next = merged
+        }
+        cloudRef.current = next
+        setCloud(next)
+      },
+      () => {
+        // Rules/network failure: fall back to local lists
+        cloudRef.current = null
+        setCloud(null)
+      },
+    )
+  }, [uid])
+
+  const setter = (key: keyof Lists) => (fn: Updater) => {
+    const current = cloudRef.current
+    if (!uid || !current) {
+      ;(key === 'saved' ? setLocalSaved : setLocalRecent)(fn)
+      return
+    }
+    const nextList = fn(current[key]).slice(0, MAX[key])
+    const next = { ...current, [key]: nextList }
+    cloudRef.current = next
+    setCloud(next)
+    setDoc(doc(db, 'users', uid), { [key]: clean(nextList), updatedAt: serverTimestamp() }, { merge: true })
+  }
+
+  return {
+    saved: cloud?.saved ?? localSaved,
+    recent: cloud?.recent ?? localRecent,
+    setSaved: setter('saved'),
+    setRecent: setter('recent'),
+    synced: !!cloud,
+  }
 }

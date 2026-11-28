@@ -7,7 +7,8 @@ import { MapView, type BaseLayer, type MapHandle } from './components/MapView'
 import { PlaceCard } from './components/PlaceCard'
 import { LAYERS, MobileNav, Sidebar, type NavKey } from './components/Sidebar'
 import { getRoute, reverseGeocode, searchPlaces, type LatLng, type Place, type Route, type TravelMode } from './lib/geo'
-import { useStoredList } from './lib/hooks'
+import { useAuth } from './lib/auth'
+import { usePlaceLists } from './lib/hooks'
 
 type UserLoc = LatLng & { accuracy: number }
 
@@ -32,8 +33,8 @@ export default function App() {
   const [routeLoading, setRouteLoading] = useState(false)
   const [routeError, setRouteError] = useState<string | null>(null)
 
-  const [saved, setSaved] = useStoredList<Place>('mymaps:saved')
-  const [recent, setRecent] = useStoredList<Place>('mymaps:recent')
+  const auth = useAuth()
+  const { saved, recent, setSaved, setRecent, synced } = usePlaceLists(auth.user?.uid ?? null)
 
   // Mobile: bring the place card into view when something gets selected
   const cardRef = useRef<HTMLDivElement>(null)
@@ -234,7 +235,7 @@ export default function App() {
             userLoc={userLoc}
             onPick={(p) => select(p)}
             onRemove={(id) => setItems((xs) => xs.filter((x) => x.id !== id))}
-            onClearAll={() => setItems([])}
+            onClearAll={() => setItems(() => [])}
           />
         )
       }
@@ -266,7 +267,7 @@ export default function App() {
 
         <main className="flex min-w-0 flex-1 flex-col gap-3.5">
           <div className="px-1 pt-1 lg:pl-1 lg:pr-0 lg:pt-1.5">
-            <Header />
+            <Header auth={auth} synced={synced} />
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col gap-3.5 lg:grid lg:grid-cols-[minmax(300px,340px)_1fr]">

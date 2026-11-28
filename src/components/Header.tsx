@@ -1,6 +1,6 @@
-import { LogOut, UserRound } from 'lucide-react'
+import { Cloud, Loader2, LogOut, UserRound } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { useGoogleAuth } from '../lib/auth'
+import type { Auth } from '../lib/auth'
 import { Avatar, MapsLogo } from './ui'
 
 function GoogleG({ size = 14 }: { size?: number }) {
@@ -14,19 +14,9 @@ function GoogleG({ size = 14 }: { size?: number }) {
   )
 }
 
-export function Header() {
-  const auth = useGoogleAuth()
+export function Header({ auth, synced }: { auth: Auth; synced: boolean }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
-  const btnSlot = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (open && !auth.user) auth.renderButton(btnSlot.current)
-  }, [open, auth.user, auth.renderButton])
-
-  useEffect(() => {
-    if (auth.user) setOpen(false)
-  }, [auth.user])
 
   useEffect(() => {
     if (!open) return
@@ -75,9 +65,16 @@ export function Header() {
                     <p className="truncate text-[10px] text-mute">{auth.user.email}</p>
                   </div>
                 </div>
+                <p className="mt-3 flex items-center gap-1.5 rounded-[10px] bg-field px-3 py-2 text-[9.5px] text-mute">
+                  <Cloud size={12} className={synced ? 'text-go' : ''} />
+                  {synced ? 'Tempat tersimpan tersinkron ke akun' : 'Menyinkronkan…'}
+                </p>
                 <button
                   type="button"
-                  onClick={auth.signOut}
+                  onClick={() => {
+                    auth.signOut()
+                    setOpen(false)
+                  }}
                   className="mt-4 flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-field py-2 text-[11px] transition-colors hover:bg-[#36383d]"
                 >
                   <LogOut size={13} /> Keluar
@@ -91,24 +88,20 @@ export function Header() {
                   </span>
                   <div className="leading-tight">
                     <p className="text-[12px] font-medium">Masuk ke My Maps</p>
-                    <p className="text-[9.5px] text-mute">Pakai akun Google Anda</p>
+                    <p className="text-[9.5px] text-mute">Simpan tempat di akun Anda</p>
                   </div>
                 </div>
-                <div className="mt-4 flex min-h-[44px] justify-center">
-                  {auth.configured ? (
-                    auth.error ? (
-                      <p className="text-center text-[10px] text-[#ff8a8a]">{auth.error}</p>
-                    ) : (
-                      <div ref={btnSlot} className="flex justify-center">
-                        {!auth.ready && <p className="py-3 text-[10px] text-mute">Memuat Google…</p>}
-                      </div>
-                    )
-                  ) : (
-                    <p className="rounded-[10px] bg-field px-3 py-2.5 text-[9.5px] leading-relaxed text-mute">
-                      Login Google belum dikonfigurasi. Isi <code className="text-ink">VITE_GOOGLE_CLIENT_ID</code> di file <code className="text-ink">.env.local</code>, lalu jalankan ulang.
-                    </p>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  disabled={auth.busy}
+                  onClick={auth.signIn}
+                  className="mt-4 flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-full bg-white py-2.5 text-[11.5px] font-medium text-[#1f1f1f] transition hover:bg-[#f1f3f4] active:scale-[0.98] disabled:opacity-70"
+                >
+                  {auth.busy ? <Loader2 size={15} className="animate-spin" /> : <GoogleG size={16} />}
+                  Lanjutkan dengan Google
+                </button>
+                {auth.error && <p className="mt-2.5 text-center text-[9.5px] leading-relaxed text-[#ff8a8a]">{auth.error}</p>}
+                <p className="mt-3 text-center text-[9px] leading-relaxed text-dim">Masuk untuk menyinkronkan tempat tersimpan di semua perangkat.</p>
               </>
             )}
           </div>
