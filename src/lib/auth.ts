@@ -15,6 +15,7 @@ const toAppUser = (u: User): AppUser => ({
 const AUTH_ERRORS: Record<string, string> = {
   'auth/unauthorized-domain': 'Domain ini belum diizinkan di Firebase Authentication → Settings → Authorized domains.',
   'auth/operation-not-allowed': 'Login Google belum diaktifkan di Firebase Authentication → Sign-in method.',
+  'auth/configuration-not-found': 'Firebase Authentication belum diaktifkan (Console → Authentication → Get started).',
   'auth/network-request-failed': 'Koneksi bermasalah. Coba lagi.',
 }
 
