@@ -47,9 +47,9 @@ export function Header({ auth, synced }: { auth: Auth; synced: boolean }) {
             <p className="max-w-[160px] truncate text-[8.5px] text-mute">{auth.user ? auth.user.email : 'dengan akun Google'}</p>
           </div>
           {auth.user ? (
-            <Avatar src={auth.user.picture} name={auth.user.name} size={30} className="ring-2 ring-[#3a3c40]" />
+            <Avatar src={auth.user.picture} name={auth.user.name} size={30} className="shadow-[0_2px_8px_rgba(0,0,0,0.25)]" />
           ) : (
-            <span className="grid h-[30px] w-[30px] place-items-center rounded-full bg-white ring-2 ring-[#3a3c40]">
+            <span className="grid h-[30px] w-[30px] place-items-center rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.25)]">
               <GoogleG size={15} />
             </span>
           )}
