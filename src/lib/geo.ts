@@ -11,6 +11,8 @@ export type TravelMode = 'car' | 'motor' | 'bike' | 'foot'
 
 export type RouteStep = {
   instruction: string
+  /** Index into Route.coords where this maneuver begins */
+  at: number
   distance: number
   duration: number
   type: string
@@ -178,6 +180,7 @@ type OsrmStep = {
 
 type ValhallaManeuver = {
   type: number
+  begin_shape_index: number
   length: number
   time: number
   street_names?: string[]
@@ -285,21 +288,25 @@ function instructionFor(s: OsrmStep): string {
 
 export type RouteOptions = { avoidTolls: boolean }
 
-/** Best route first, then up to two alternatives. */
-export async function getRoutes(from: LatLng, to: LatLng, mode: TravelMode, opts: RouteOptions, signal?: AbortSignal): Promise<Route[]> {
+/** Best route first, then up to two alternatives (alternatives only exist without a via stop). */
+export async function getRoutes(
+  from: LatLng,
+  to: LatLng,
+  mode: TravelMode,
+  opts: RouteOptions,
+  signal?: AbortSignal,
+  via?: LatLng | null,
+): Promise<Route[]> {
   const costing = COSTING[mode]
   const costingOptions: Record<string, Record<string, number>> = {}
   // Motorbikes may not use Indonesian toll roads, so the motor profile always avoids them
   if (mode === 'car' && opts.avoidTolls) costingOptions.auto = { use_tolls: 0 }
   if (mode === 'motor') costingOptions.motorcycle = { use_tolls: 0, use_highways: 0.2 }
   const body = {
-    locations: [
-      { lat: from.lat, lon: from.lng },
-      { lat: to.lat, lon: to.lng },
-    ],
+    locations: [from, ...(via ? [via] : []), to].map((p) => ({ lat: p.lat, lon: p.lng })),
     costing,
     costing_options: costingOptions,
-    alternates: 2,
+    alternates: via ? 0 : 2,
     units: 'kilometers',
   }
   const res = await fetch(`${VALHALLA}?json=${encodeURIComponent(JSON.stringify(body))}`, { signal })
@@ -310,19 +317,26 @@ export async function getRoutes(from: LatLng, to: LatLng, mode: TravelMode, opts
     legs: Array<{ shape: string; maneuvers: ValhallaManeuver[] }>
   }>
   return trips.map((t) => {
-    const steps = t.legs.flatMap((l) => l.maneuvers).map(toStep)
-    return {
-      distance: t.summary.length * 1000,
-      duration: t.summary.time,
-      coords: t.legs.flatMap((l) => decodePolyline6(l.shape)),
-      steps: steps.map((st) => ({
-        instruction: instructionFor(st),
-        distance: st.distance,
-        duration: st.duration,
-        type: st.maneuver.type,
-        modifier: st.maneuver.modifier,
-      })),
-    }
+    const coords: Array<[number, number]> = []
+    const steps: RouteStep[] = []
+    t.legs.forEach((leg, li) => {
+      const offset = coords.length
+      coords.push(...decodePolyline6(leg.shape))
+      leg.maneuvers.forEach((m) => {
+        const st = toStep(m)
+        // An intermediate "arrive" is the pickup stop, not the end of the trip
+        const isStop = st.maneuver.type === 'arrive' && li < t.legs.length - 1
+        steps.push({
+          instruction: isStop ? 'Tiba di titik jemput' : instructionFor(st),
+          at: offset + m.begin_shape_index,
+          distance: st.distance,
+          duration: st.duration,
+          type: isStop ? 'stop' : st.maneuver.type,
+          modifier: st.maneuver.modifier,
+        })
+      })
+    })
+    return { distance: t.summary.length * 1000, duration: t.summary.time, coords, steps }
   })
 }
 

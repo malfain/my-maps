@@ -8,6 +8,10 @@ export class MapErrorBoundary extends Component<{ children: ReactNode }, { faile
     return { failed: true }
   }
 
+  componentDidCatch(error: unknown) {
+    console.error('[MapView]', error)
+  }
+
   render() {
     if (!this.state.failed) return this.props.children
     return (

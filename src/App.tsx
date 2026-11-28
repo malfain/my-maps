@@ -7,9 +7,10 @@ import { MapErrorBoundary } from './components/MapErrorBoundary'
 import { MapView, type BaseLayer, type MapHandle } from './components/MapView'
 import { PlaceCard } from './components/PlaceCard'
 import { LAYERS, MobileNav, Sidebar, type NavKey } from './components/Sidebar'
-import { getRoutes, reverseGeocode, searchPlaces, type LatLng, type Place, type Route, type TravelMode } from './lib/geo'
+import { getRoutes, haversine, reverseGeocode, searchPlaces, type LatLng, type Place, type Route, type TravelMode } from './lib/geo'
 import { useAuth } from './lib/auth'
 import { usePlaceLists } from './lib/hooks'
+import { useNavigation, type NavFix } from './lib/useNavigation'
 
 type UserLoc = LatLng & { accuracy: number }
 
@@ -29,6 +30,8 @@ export default function App() {
   const [userLoc, setUserLoc] = useState<UserLoc | null>(null)
   const [origin, setOrigin] = useState<Place | null>(null)
   const [destination, setDestination] = useState<Place | null>(null)
+  const [via, setVia] = useState<Place | null>(null)
+  const [navigating, setNavigating] = useState(false)
   const [mode, setMode] = useState<TravelMode>('motor')
   const [avoidTolls, setAvoidTolls] = useState(false)
   const [routes, setRoutes] = useState<Route[]>([])
@@ -147,7 +150,7 @@ export default function App() {
     const ctrl = new AbortController()
     setRouteLoading(true)
     setRouteError(null)
-    getRoutes(origin, destination, mode, { avoidTolls }, ctrl.signal)
+    getRoutes(origin, destination, mode, { avoidTolls }, ctrl.signal, via)
       .then(setRoutes)
       .catch((e: Error) => {
         if (e.name === 'AbortError') return
@@ -156,7 +159,7 @@ export default function App() {
       })
       .finally(() => !ctrl.signal.aborted && setRouteLoading(false))
     return () => ctrl.abort()
-  }, [origin, destination, mode, avoidTolls])
+  }, [origin, destination, via, mode, avoidTolls])
 
   const pickEndpoint = (set: (p: Place | null) => void) => (p: Place) => {
     if (p.id === 'me') {
@@ -170,6 +173,39 @@ export default function App() {
     setNav('directions')
     if (userLoc) setOrigin(asMyLocation(userLoc))
     else if (!origin) locate((loc) => setOrigin(asMyLocation(loc)))
+  }
+
+  // --- Turn-by-turn navigation ---------------------------------------------
+  const navigation = useNavigation({
+    active: navigating,
+    route,
+    destination,
+    via,
+    onReroute: (fix: NavFix) => setOrigin(asMyLocation(fix)),
+    onReachVia: (fix: NavFix) => {
+      notify('Tiba di titik jemput')
+      setVia(null)
+      setOrigin(asMyLocation(fix))
+    },
+    onArrive: () => {
+      notify('Anda telah tiba di tujuan')
+      setNavigating(false)
+    },
+    onError: notify,
+  })
+  useEffect(() => {
+    if (navigation.fix) setUserLoc(navigation.fix)
+  }, [navigation.fix])
+
+  const startNavigation = () => {
+    if (!destination) return
+    // Navigation always starts from where the driver is now
+    const begin = (loc: LatLng) => {
+      if (origin?.id !== 'me' || haversine(origin, loc) > 50) setOrigin(asMyLocation(loc))
+      setNavigating(true)
+    }
+    if (userLoc) begin(userLoc)
+    else locate((loc) => begin(loc))
   }
 
   const isSaved = !!selected && saved.some((s) => s.id === selected.id)
@@ -223,6 +259,10 @@ export default function App() {
             onOrigin={pickEndpoint(setOrigin)}
             onDestination={pickEndpoint(setDestination)}
             onMode={setMode}
+            via={via}
+            onVia={pickEndpoint(setVia)}
+            onRemoveVia={() => setVia(null)}
+            onStart={startNavigation}
             onSwap={() => {
               setOrigin(destination)
               setDestination(origin)
@@ -230,6 +270,7 @@ export default function App() {
             onClear={() => {
               setOrigin(null)
               setDestination(null)
+              setVia(null)
             }}
           />
         )
@@ -316,6 +357,7 @@ export default function App() {
                   onPickAlternative={(r) => setRouteIndex(routes.indexOf(r))}
                   origin={origin}
                   destination={destination}
+                  via={via}
                   userLoc={userLoc}
                   onMapClick={pinAt}
                   onPick={(p) => select(p, false)}
@@ -324,6 +366,18 @@ export default function App() {
                   showAreaSearch={!!category && areaDirty && !catLoading}
                   onUserMove={() => category && setAreaDirty(true)}
                   onAreaSearch={() => setAreaNonce((n) => n + 1)}
+                nav={
+                  navigating
+                    ? {
+                        fix: navigation.fix,
+                        heading: navigation.heading,
+                        progress: navigation.progress,
+                        muted: navigation.muted,
+                        onToggleMute: () => navigation.setMuted((m) => !m),
+                        onEnd: () => setNavigating(false),
+                      }
+                    : null
+                }
                 />
               </MapErrorBoundary>
             </div>

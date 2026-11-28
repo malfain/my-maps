@@ -220,3 +220,32 @@ body {
     box-shadow: 0 0 0 16px rgba(61, 139, 255, 0);
   }
 }
+
+/* Driver arrow in navigation mode (rotated with the heading by MapLibre) */
+.nav-puck {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: radial-gradient(circle, #fff 0 58%, transparent 60%);
+  box-shadow: 0 0 0 6px rgba(61, 139, 255, 0.25), 0 4px 12px rgba(0, 0, 0, 0.45);
+  display: grid;
+  place-items: center;
+}
+.nav-puck::after {
+  content: "";
+  width: 0;
+  height: 0;
+  border-left: 8px solid transparent;
+  border-right: 8px solid transparent;
+  border-bottom: 18px solid #1d6bf0;
+  transform: translateY(-2px);
+}
+
+.route-via {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 3px solid #f5b942;
+  background: #1a2233;
+  box-shadow: 0 0 0 4px rgba(245, 185, 66, 0.22);
+}

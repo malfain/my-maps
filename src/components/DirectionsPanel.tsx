@@ -1,4 +1,4 @@
-import { ArrowDownUp, Bike, Car, Footprints, Loader2, Motorbike, X, type LucideIcon } from 'lucide-react'
+import { ArrowDownUp, Bike, Car, Footprints, Loader2, Motorbike, Navigation, Plus, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { formatDistance, formatDuration, type LatLng, type Place, type Route, type TravelMode } from '../lib/geo'
 import { PlaceSearch } from './places'
@@ -28,6 +28,10 @@ type Props = {
   onOrigin: (p: Place) => void
   onDestination: (p: Place) => void
   onMode: (m: TravelMode) => void
+  via: Place | null
+  onVia: (p: Place) => void
+  onRemoveVia: () => void
+  onStart: () => void
   onSwap: () => void
   onClear: () => void
 }
@@ -36,6 +40,9 @@ export function DirectionsPanel(p: Props) {
   const route = p.routes[p.routeIndex] ?? null
   const [from, setFrom] = useState(p.origin?.name ?? '')
   const [to, setTo] = useState(p.destination?.name ?? '')
+  const [viaText, setViaText] = useState(p.via?.name ?? '')
+  const [showVia, setShowVia] = useState(!!p.via)
+  useEffect(() => setViaText(p.via?.name ?? ''), [p.via])
   useEffect(() => setFrom(p.origin?.name ?? ''), [p.origin])
   useEffect(() => setTo(p.destination?.name ?? ''), [p.destination])
 
@@ -48,6 +55,8 @@ export function DirectionsPanel(p: Props) {
           onClick={() => {
             setFrom('')
             setTo('')
+            setViaText('')
+            setShowVia(false)
             p.onClear()
           }}
           aria-label="Bersihkan rute" className="cursor-pointer text-mute transition-colors hover:text-ink">
@@ -73,24 +82,55 @@ export function DirectionsPanel(p: Props) {
       </div>
 
       <div className="mt-3.5 grid grid-cols-[14px_1fr_30px] items-center gap-x-2.5">
-        <div className="row-span-2 flex flex-col items-center self-stretch py-3">
+        <div className="flex flex-col items-center self-stretch py-3" style={{ gridRow: `span ${showVia ? 3 : 2}` }}>
           <span className="h-[10px] w-[10px] shrink-0 rounded-full bg-brand shadow-[0_0_8px_rgba(61,139,255,0.7)]" />
           <span className="my-1 w-px flex-1 border-l border-dashed border-[#6a6d73]" />
+          {showVia && (
+            <>
+              <span className="h-[10px] w-[10px] shrink-0 rounded-full border-[2px] border-[#f5b942]" />
+              <span className="my-1 w-px flex-1 border-l border-dashed border-[#6a6d73]" />
+            </>
+          )}
           <span className="h-[10px] w-[10px] shrink-0 rounded-full border-[1.5px] border-ink" />
         </div>
-        <div className="flex flex-col gap-2">
-          <PlaceSearch dense placeholder="Pilih titik awal" value={from} onValueChange={setFrom} onPick={p.onOrigin} getCenter={p.getCenter} userLoc={p.userLoc} pickedLabel={p.origin?.name} />
-          <PlaceSearch dense placeholder="Pilih tujuan" value={to} onValueChange={setTo} onPick={p.onDestination} getCenter={p.getCenter} userLoc={p.userLoc} pickedLabel={p.destination?.name} />
+        <div className="flex flex-col gap-2" style={{ gridRow: `span ${showVia ? 3 : 2}` }}>
+          <PlaceSearch dense placeholder="Lokasi awal" value={from} onValueChange={setFrom} onPick={p.onOrigin} getCenter={p.getCenter} userLoc={p.userLoc} pickedLabel={p.origin?.name} />
+          {showVia && (
+            <div className="flex items-center gap-1.5">
+              <div className="min-w-0 flex-1">
+                <PlaceSearch dense pasteable placeholder="Titik jemput" value={viaText} onValueChange={setViaText} onPick={p.onVia} getCenter={p.getCenter} userLoc={p.userLoc} pickedLabel={p.via?.name} />
+              </div>
+              <button
+                type="button"
+                aria-label="Hapus titik jemput"
+                onClick={() => {
+                  setShowVia(false)
+                  setViaText('')
+                  p.onRemoveVia()
+                }}
+                className="cursor-pointer text-mute hover:text-ink"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+          <PlaceSearch dense pasteable placeholder={showVia ? 'Tujuan antar' : 'Pilih tujuan'} value={to} onValueChange={setTo} onPick={p.onDestination} getCenter={p.getCenter} userLoc={p.userLoc} pickedLabel={p.destination?.name} />
         </div>
         <button
           type="button"
           aria-label="Tukar awal dan tujuan"
           onClick={p.onSwap}
-          className="row-span-2 grid h-[30px] w-[30px] cursor-pointer place-items-center rounded-full text-mute ring-1 ring-[#45474c] transition hover:text-ink active:scale-95"
+          className="grid h-[30px] w-[30px] cursor-pointer place-items-center self-center rounded-full text-mute ring-1 ring-[#45474c] transition hover:text-ink active:scale-95"
+          style={{ gridRow: `span ${showVia ? 3 : 2}` }}
         >
           <ArrowDownUp size={13} />
         </button>
       </div>
+      {!showVia && (
+        <button type="button" onClick={() => setShowVia(true)} className="mt-2 flex cursor-pointer items-center gap-1.5 self-start pl-6 text-[10px] text-brand-soft hover:underline">
+          <Plus size={12} /> Tambah titik jemput
+        </button>
+      )}
 
       {p.mode === 'car' && (
         <label className="mt-3 flex cursor-pointer items-center justify-between rounded-[10px] bg-field px-3 py-2 text-[10px]">
@@ -144,6 +184,13 @@ export function DirectionsPanel(p: Props) {
                 <p className="mt-1 text-[15px] font-medium leading-none">{formatDistance(route.distance)}</p>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={p.onStart}
+              className="mt-3 flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-go py-2.5 text-[12px] font-semibold shadow-[0_8px_20px_rgba(92,192,122,0.35)] transition hover:brightness-110 active:scale-[0.98]"
+            >
+              <Navigation size={14} strokeWidth={2.4} /> Mulai navigasi
+            </button>
             <ol className="no-scrollbar mt-3 flex max-h-[260px] flex-col overflow-y-auto">
               {route.steps.map((s, i) => (
                 <li key={i} className="flex items-start gap-3 rounded-[10px] px-1.5 py-2 hover:bg-white/[0.03]">

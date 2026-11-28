@@ -1,6 +1,7 @@
-import { Loader2, LocateFixed, MapPin, Search, X } from 'lucide-react'
+import { ClipboardPaste, Crosshair, Loader2, LocateFixed, MapPin, Search, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import { formatDistance, haversine, type LatLng, type Place } from '../lib/geo'
+import { autocomplete, formatCoords, formatDistance, haversine, type LatLng, type Place } from '../lib/geo'
+import { parseLocationText } from '../lib/nav'
 import { usePlaceSearch } from '../lib/hooks'
 import { cx } from './ui'
 
@@ -52,6 +53,7 @@ export function PlaceSearch({
   userLoc,
   pickedLabel,
   dense,
+  pasteable,
 }: {
   placeholder: string
   value: string
@@ -62,11 +64,32 @@ export function PlaceSearch({
   /** Label of the place currently chosen for this field (never searched again) */
   pickedLabel?: string
   dense?: boolean
+  /** Show a button that fills the field from the clipboard (address, coordinates or a map link) */
+  pasteable?: boolean
 }) {
   const [focused, setFocused] = useState(false)
   const [lastPicked, setLastPicked] = useState<string>()
   const { results, loading } = usePlaceSearch(value, getCenter, pickedLabel ?? lastPicked)
-  const showList = focused && (results.length > 0 || (dense && userLoc !== undefined))
+  const coords = parseLocationText(value)
+  const showList = focused && (results.length > 0 || !!coords || (dense && userLoc !== undefined))
+  const [pasting, setPasting] = useState(false)
+
+  const pasteFromClipboard = async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim()
+      if (!text) return
+      onValueChange(text.slice(0, 120))
+      const at = parseLocationText(text)
+      if (at) return pick({ id: `pin-${at.lat},${at.lng}`, name: 'Titik dari tautan', address: formatCoords(at), ...at })
+      setPasting(true)
+      const [first] = await autocomplete(text.split('\n')[0].slice(0, 120), getCenter())
+      if (first) pick(first)
+    } catch {
+      /* clipboard permission denied: the user can still paste into the field manually */
+    } finally {
+      setPasting(false)
+    }
+  }
 
   const pick = (p: Place) => {
     setLastPicked(p.name)
@@ -90,6 +113,8 @@ export function PlaceSearch({
             setFocused(true)
           }}
           onFocus={() => setFocused(true)}
+          // Tapping an already-focused field (e.g. right after a pick) should reopen the list
+          onClick={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !loading && results[0]) pick(results[0])
@@ -98,7 +123,19 @@ export function PlaceSearch({
           placeholder={placeholder}
           className="w-full min-w-0 bg-transparent text-[11px] text-ink placeholder:text-mute focus:outline-none"
         />
-        {dense && loading && <Loader2 size={12} className="shrink-0 animate-spin" />}
+        {dense && (loading || pasting) && <Loader2 size={12} className="shrink-0 animate-spin" />}
+        {pasteable && !value && (
+          <button
+            type="button"
+            aria-label="Tempel alamat"
+            title="Tempel alamat / link peta"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={pasteFromClipboard}
+            className="shrink-0 cursor-pointer hover:text-ink"
+          >
+            <ClipboardPaste size={13} />
+          </button>
+        )}
         {value && (
           <button
             type="button"
@@ -118,6 +155,13 @@ export function PlaceSearch({
           onMouseDown={(e) => e.preventDefault()}
           className="anim-pop absolute inset-x-0 top-[calc(100%+6px)] z-30 max-h-[260px] overflow-y-auto rounded-[14px] bg-[#1c1e21] p-1.5 shadow-[0_14px_32px_rgba(0,0,0,0.5)] ring-1 ring-white/5"
         >
+          {coords && (
+            <PlaceRow
+              place={{ id: 'coords', name: 'Titik koordinat', address: formatCoords(coords), lat: coords.lat, lng: coords.lng }}
+              icon={<Crosshair size={13} className="text-brand-soft" />}
+              onClick={() => pick({ id: `pin-${coords.lat},${coords.lng}`, name: 'Titik dari tautan', address: formatCoords(coords), ...coords })}
+            />
+          )}
           {dense && userLoc !== undefined && (
             <PlaceRow
               place={{ id: 'me', name: 'Lokasi Anda', address: userLoc ? 'Lokasi saat ini' : 'Izinkan akses lokasi', lat: 0, lng: 0 }}

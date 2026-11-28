@@ -6,6 +6,9 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import { formatDistance, formatDuration, type LatLng, type Place, type Route } from '../lib/geo'
+import type { Progress } from '../lib/nav'
+import type { NavFix } from '../lib/useNavigation'
+import { NavHUD } from './NavHUD'
 import { DEM_SOURCE, loadNavyStyle, rasterStyle } from '../lib/mapStyle'
 import { StepIcon } from './StepIcon'
 import { IconButton, cx } from './ui'
@@ -94,6 +97,7 @@ type Props = {
   onPickAlternative: (r: Route) => void
   origin: Place | null
   destination: Place | null
+  via: Place | null
   userLoc: (LatLng & { accuracy: number }) | null
   onMapClick: (p: LatLng) => void
   onPick: (p: Place) => void
@@ -103,11 +107,17 @@ type Props = {
   showAreaSearch: boolean
   onUserMove: () => void
   onAreaSearch: () => void
+  /** Turn-by-turn mode: fullscreen, camera follows the driver */
+  nav: { fix: NavFix | null; heading: number | null; progress: Progress | null; muted: boolean; onToggleMute: () => void; onEnd: () => void } | null
 }
 
 export function MapView(props: Props) {
-  const { ref, baseLayer, onCycleLayer, results, selected, route, alternatives, origin, destination, userLoc, onLocate, toast, showAreaSearch, onAreaSearch } =
+  const { ref, baseLayer, onCycleLayer, results, selected, route, alternatives, origin, destination, via, userLoc, onLocate, toast, showAreaSearch, onAreaSearch, nav } =
     props
+  const navigating = !!nav
+  const [following, setFollowing] = useState(true)
+  const navRef = useRef(navigating)
+  navRef.current = navigating
   const el = useRef<HTMLDivElement>(null)
   const map = useRef<maplibregl.Map | null>(null)
   const [styleReady, setStyleReady] = useState(0) // bumps on every (re)loaded style
@@ -176,6 +186,8 @@ export function MapView(props: Props) {
     m.on('dblclick', () => clearTimeout(clickTimer))
     // Only user gestures (drag / wheel / pinch) count as "moved the map"
     m.on('dragend', () => handlers.current.onUserMove())
+    // Panning during navigation pauses the follow camera (a "Pusatkan" button brings it back)
+    m.on('dragstart', () => navRef.current && setFollowing(false))
     el.current.addEventListener('wheel', () => handlers.current.onUserMove(), { passive: true })
 
     map.current = m
@@ -277,7 +289,7 @@ export function MapView(props: Props) {
   // Fit once per new route set, not when merely switching between alternatives
   useEffect(() => {
     const m = map.current
-    if (!m || !route) return
+    if (!m || !route || navigating) return
     const all = [route, ...alternatives]
     const key = all
       .map((r) => r.distance)
@@ -286,7 +298,44 @@ export function MapView(props: Props) {
     if (fittedFor.current === key) return
     fittedFor.current = key
     m.fitBounds(boundsOf(all.flatMap((r) => r.coords)), { padding: FIT_PADDING, duration: 900, maxZoom: 17 })
-  }, [route, alternatives])
+  }, [route, alternatives, navigating])
+
+  // --- Navigation camera ----------------------------------------------------
+  useEffect(() => {
+    const m = map.current
+    if (!m) return
+    setFollowing(true)
+    // The section switches to fullscreen; let the canvas pick up its new size
+    requestAnimationFrame(() => m.resize())
+    if (!navigating) m.easeTo({ pitch: 0, bearing: 0, duration: 600 })
+  }, [navigating])
+
+  useEffect(() => {
+    const m = map.current
+    const fix = nav?.fix
+    if (!m || !fix || !following) return
+    m.easeTo({
+      center: [fix.lng, fix.lat],
+      bearing: nav?.heading ?? m.getBearing(),
+      pitch: 55,
+      zoom: 17.3,
+      // Keep the driver in the lower third so more of the road ahead is visible
+      offset: [0, m.getContainer().clientHeight * 0.22],
+      duration: 900,
+    })
+  }, [nav?.fix, nav?.heading, following])
+
+  useEffect(() => {
+    const m = map.current
+    const fix = nav?.fix
+    if (!m || !fix) return
+    const el = document.createElement('div')
+    el.className = 'nav-puck'
+    const mk = new maplibregl.Marker({ element: el, rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat([fix.lng, fix.lat]).setRotation(nav?.heading ?? 0).addTo(m)
+    return () => {
+      mk.remove()
+    }
+  }, [nav?.fix, nav?.heading])
 
   // --- 3D: tilt, extruded buildings, terrain -------------------------------
   useEffect(() => {
@@ -332,13 +381,14 @@ export function MapView(props: Props) {
     const m = map.current
     if (!m) return
     const mks = [
-      origin && htmlMarker('<div class="route-start"></div>', origin, 'center'),
+      origin && !navigating && htmlMarker('<div class="route-start"></div>', origin, 'center'),
+      via && htmlMarker('<div class="route-via"></div>', via, 'center'),
       destination && htmlMarker('<div class="route-target"></div>', destination, 'center'),
-      userLoc && htmlMarker('<div class="user-dot"></div>', userLoc, 'center'),
+      userLoc && !navigating && htmlMarker('<div class="user-dot"></div>', userLoc, 'center'),
     ].filter((x): x is maplibregl.Marker => !!x)
     mks.forEach((mk) => mk.addTo(m))
     return () => mks.forEach((mk) => mk.remove())
-  }, [origin, destination, userLoc])
+  }, [origin, destination, via, userLoc, navigating])
 
   const nextTurn = route?.steps.find((_, i) => i > 0)
   const stats = route
@@ -353,7 +403,13 @@ export function MapView(props: Props) {
   const rotated = Math.abs(bearing) > 0.5 || is3D
 
   return (
-    <section className="anim-rise relative isolate h-full min-h-[360px] overflow-hidden rounded-[22px] bg-[#10161f]" style={{ animationDelay: '0.1s' }}>
+    <section
+      className={cx(
+        'isolate overflow-hidden bg-[#10161f]',
+        navigating ? 'fixed inset-0 z-[1100]' : 'anim-rise relative h-full min-h-[360px] rounded-[22px]',
+      )}
+      style={navigating ? undefined : { animationDelay: '0.1s' }}
+    >
       <div className={cx('absolute inset-0', baseLayer === 'default' && vectorFailed && 'map-tint')}>
         {/* maplibre-gl.css forces position:relative on the map element, so size it with h/w instead */}
         <div ref={el} className="h-full w-full" aria-label="Peta" />
@@ -361,7 +417,20 @@ export function MapView(props: Props) {
 
       <div className="pointer-events-none absolute inset-0 z-[400] rounded-[22px] shadow-[inset_0_0_60px_rgba(5,10,18,0.55)]" />
 
-      {showAreaSearch && !toast && (
+      {nav && (
+        <NavHUD
+          route={route}
+          progress={nav.progress}
+          hasFix={!!nav.fix}
+          muted={nav.muted}
+          following={following}
+          onToggleMute={nav.onToggleMute}
+          onRecenter={() => setFollowing(true)}
+          onEnd={nav.onEnd}
+        />
+      )}
+
+      {showAreaSearch && !toast && !navigating && (
         <button
           type="button"
           onClick={onAreaSearch}
@@ -378,6 +447,7 @@ export function MapView(props: Props) {
       )}
 
       {/* Compass: resets rotation/tilt first, otherwise recentres */}
+      {!navigating && (
       <IconButton
         variant="brand"
         size={34}
@@ -395,8 +465,10 @@ export function MapView(props: Props) {
       >
         <Compass size={16} strokeWidth={2} style={{ transform: `rotate(${-bearing}deg)` }} />
       </IconButton>
+      )}
 
       {/* Map control stack: 3D, layers, my location, zoom */}
+      {!navigating && (
       <div
         className={cx(
           'absolute right-4 z-[500] flex flex-col items-center gap-2 transition-[bottom] duration-300',
@@ -422,8 +494,9 @@ export function MapView(props: Props) {
           </button>
         </div>
       </div>
+      )}
 
-      {stats && (
+      {stats && !navigating && (
         <div className="absolute inset-x-3 bottom-3 z-[500] grid grid-cols-3 gap-2 pr-0 sm:inset-x-4 sm:bottom-4 sm:gap-3">
           {stats.map((s, i) => (
             <div
